@@ -5,18 +5,16 @@ import { tagState } from '../lib/git.js';
 import { createGithub } from '../lib/github.js';
 import { tokenFor } from '../lib/credentials.js';
 import { humanBytes } from '../lib/proc.js';
-import { createZip } from '../lib/zip.js';
-import {
-  conditionHolds,
-  defaultVars,
-  expandPlaceholders,
-  resolveRecipe,
-  resolveRecipeArtifacts,
-  resolveRecipes,
-} from '../lib/languages.js';
+import { existingFiles, readManifest } from '../lib/build.js';
 import { withDefaults } from './index.js';
 
-const SOURCE_ONLY = 'source';
+/**
+ * 只负责「发布」：打 tag、推分支、建 Release、把产物传上去。
+ *
+ * 产物不从这里生成——它来自独立的「打包」目标写下的 manifest
+ * （`.data/build/<runId>/manifest.json`）。所以这里的代码跟语言、打包命令
+ * 一个字都不沾：换语言、换打包方式，这个文件不用改。
+ */
 
 function appName(ctx) {
   return ctx.pkg?.productName || ctx.pkg?.name || ctx.name;
@@ -35,26 +33,9 @@ function autoNotes(ctx, version) {
   }
 }
 
-/** 打包方式下拉：第一项永远是「只发源码」，后面是这个项目能用的打包方式 */
-export async function releaseFields(ctx) {
-  const recipes = await resolveRecipes(ctx.lang?.profile, ctx);
-  const options = [
-    { value: SOURCE_ONLY, label: '只发源码（不打包，GitHub 自动附带 zip/tar.gz）' },
-    ...recipes.map((recipe) => ({ value: recipe.id, label: recipe.label || recipe.id })),
-  ];
+export function releaseFields(ctx) {
   const version = String(ctx.version || '');
-
   return [
-    {
-      key: 'recipe',
-      label: '打包方式',
-      type: 'select',
-      default: recipes[0]?.id || SOURCE_ONLY,
-      options,
-      hint: recipes.length
-        ? '命令来自「语言档案」，可以在右上角「语言」里改'
-        : '这个项目没有匹配到打包方式，只能发源码；也可以去「语言」里加一个',
-    },
     {
       key: 'tagPrefix',
       label: 'tag 格式',
@@ -70,7 +51,7 @@ export async function releaseFields(ctx) {
       key: 'notes',
       label: '发布说明',
       type: 'textarea',
-      default: autoNotes(ctx, String(ctx.version || '')),
+      default: autoNotes(ctx, version),
       hint: '按 git 提交自动生成，可直接改；清空则重新生成',
     },
     {
@@ -83,16 +64,10 @@ export async function releaseFields(ctx) {
   ];
 }
 
-function commandTitle(entry, index) {
-  const line = typeof entry === 'string' ? entry : String(entry?.run || '');
-  const short = line.length > 26 ? `${line.slice(0, 26)}…` : line;
-  return `${index + 1}. ${short || '命令'}`;
-}
-
 const target = {
   id: 'github-release',
   title: '发布 GitHub Release',
-  blurb: '打 tag、推分支、建 Release；能打包就上传产物，也可以只发源码。',
+  blurb: '打 tag、推分支、建 Release，把「打包」产出的文件传上去；没有产物就只发源码。',
   requires: ['github'],
 
   detect(ctx) {
@@ -107,7 +82,7 @@ const target = {
   },
 
   async inspect(ctx, options) {
-    const resolved = withDefaults(await releaseFields(ctx), options);
+    const resolved = withDefaults(releaseFields(ctx), options);
     const items = [];
     const push = (level, title, detail) => items.push({ level, title, ...(detail ? { detail } : {}) });
     const git = ctx.git || {};
@@ -144,28 +119,10 @@ const target = {
       }
     }
 
-    if (profile) push('ok', `按「${profile.title}」档案打包`, profile.recipes?.length ? `能用的打包方式：${profile.recipes.map((r) => r.label || r.id).join('、')}` : '这个档案没有打包方式');
-
-    if (resolved.recipe === SOURCE_ONLY) {
-      push('ok', '只发源码，不打包', 'GitHub 会给这次 Release 自动附带 Source code (zip) / (tar.gz)');
+    if (profile?.recipes?.length) {
+      push('ok', '产物来自「打包」卡', '这次发布用的文件是打包步骤写下的清单；想只发源码就别勾「打包」');
     } else {
-      const recipe = await resolveRecipe(profile, ctx, resolved.recipe);
-      if (!recipe) {
-        push('block', '这个打包方式当前不可用', '换一个打包方式，或去「语言」里改条件');
-      } else {
-        push('ok', `打包方式：${recipe.label || recipe.id}`, `${(recipe.commands || []).length} 条命令`);
-        const vars = defaultVars(ctx, { out: '' });
-        const existing = await resolveRecipeArtifacts(recipe, ctx, vars).catch(() => []);
-        if (recipe.archive) {
-          push('ok', `打包成 ${expandPlaceholders(recipe.archive.name, { name: appName(ctx), version })}`, '压缩后上传');
-        }
-        if (recipe.artifacts?.length) {
-          if (existing.length) push('ok', `已经找到 ${existing.length} 个产物`, existing.map((f) => path.basename(f)).slice(0, 3).join('、'));
-          else push('warn', '产物还没生成', '会在打包命令跑完后上传');
-        } else if (!recipe.archive) {
-          push('block', '这个打包方式没有声明产物', '去「语言」里给它加一条产物 glob，或选「只发源码」');
-        }
-      }
+      push('ok', '只发源码', `「${profile?.title || '这个项目'}」没有打包方式，GitHub 会自动附带 Source code (zip) / (tar.gz)`);
     }
 
     const tag = `${resolved.tagPrefix}${version}`;
@@ -180,9 +137,7 @@ const target = {
   },
 
   async steps(ctx, options) {
-    const resolved = withDefaults(await releaseFields(ctx), options);
-    const profile = ctx.lang?.profile || null;
-    const recipe = resolved.recipe === SOURCE_ONLY ? null : await resolveRecipe(profile, ctx, resolved.recipe);
+    const resolved = withDefaults(releaseFields(ctx), options);
     const tagOf = (version) => `${resolved.tagPrefix}${version}`;
     const notesOf = (version) => {
       const raw = String(resolved.notes || '').trim();
@@ -198,9 +153,8 @@ const target = {
       return lines.join('\n');
     };
     const versionOf = (innerCtx) => String(innerCtx.version || innerCtx.info?.version || '');
-    const varsOf = (innerCtx, api) => defaultVars(innerCtx, { out: api.outDir });
 
-    const steps = [
+    return [
       {
         key: 'github-release/preflight',
         title: '发布前检查',
@@ -215,66 +169,22 @@ const target = {
           if (git.branch !== git.defaultBranch) {
             api.log(`注意：当前分支 ${git.branch}，默认分支 ${git.defaultBranch}`, 'warn');
           }
+
+          const manifest = await readManifest(innerCtx.runId);
+          const files = manifest ? existingFiles(manifest.files || []) : [];
           api.log(`目标：${git.github.slug} · ${tagOf(version)}`);
-          api.log(recipe ? `模式：${recipe.label || recipe.id}` : '模式：只发源码（不打包）');
-          if (recipe) api.log(`打包目录：${api.outDir}`);
+          if (files.length) api.log(`会用「${manifest.recipeLabel || '打包'}」产出的 ${files.length} 个文件`);
+          else if (manifest) api.log('打包没有产出文件，这次只发源码', 'warn');
+          else api.log('没有打包产物：这次只发源码');
         },
       },
-    ];
-
-    for (const entry of recipe?.commands || []) {
-      const index = steps.length;
-      steps.push({
-        key: `github-release/cmd-${index}`,
-        title: commandTitle(entry, index - 1),
-        async run(innerCtx, api) {
-          const run = typeof entry === 'string' ? entry : String(entry?.run || '');
-          if (!run) return { skipped: '空命令' };
-          const when = typeof entry === 'string' ? null : entry.when;
-          if (!(await conditionHolds(when, innerCtx.dir, innerCtx.pkg))) {
-            return { skipped: '条件不满足，跳过' };
-          }
-          const line = expandPlaceholders(run, varsOf(innerCtx, api));
-          api.log(`$ ${line}`);
-          const res = await api.runLine(line, { timeoutMs: 3600000 });
-          if (res.code !== 0) throw new Error(`命令失败（退出码 ${res.code}）：${line}`);
-        },
-      });
-    }
-
-    if (recipe?.archive) {
-      steps.push({
-        key: 'github-release/archive',
-        title: '打包成 zip',
-        async run(innerCtx, api) {
-          const vars = varsOf(innerCtx, api);
-          const zipName = expandPlaceholders(recipe.archive.name || '{name}-{version}.zip', vars);
-          const zipPath = path.join(api.outDir, path.basename(zipName));
-          const sourceDir = expandPlaceholders(recipe.archive.dir || '{out}', vars);
-          api.log(`压缩 ${sourceDir} → ${zipPath}`);
-          const res = await createZip({
-            zipPath,
-            dir: sourceDir,
-            exclude: recipe.archive.exclude || [],
-            onLine: (line) => api.log(line, 'out'),
-          });
-          if (res.code !== 0) throw new Error(`压缩失败（退出码 ${res.code}）`);
-          const size = statSync(zipPath).size;
-          api.log(`已生成 ${path.basename(zipPath)} · ${humanBytes(size)}`);
-          innerCtx.artifacts = [...(innerCtx.artifacts || []), zipPath];
-          innerCtx.archivePath = zipPath;
-        },
-      });
-    }
-
-    steps.push(
       {
         key: 'github-release/tag',
         title: '打 tag',
         async run(innerCtx, api) {
           const version = versionOf(innerCtx);
           const tag = tagOf(version);
-          const message = notesOf(version);
+          const message = notesOf(version).split('\n')[0] || tag;
           const state = await tagState(innerCtx.dir, tag);
           if (state.exists && state.isHead) {
             api.log(`tag ${tag} 已指向当前提交，跳过`);
@@ -319,25 +229,14 @@ const target = {
           const gh = innerCtx.git.github;
           const version = versionOf(innerCtx);
           const tag = tagOf(version);
-          const vars = varsOf(innerCtx, api);
 
-          let files = [];
-          if (recipe) {
-            files = innerCtx.artifacts?.length
-              ? innerCtx.artifacts
-              : await resolveRecipeArtifacts(recipe, innerCtx, vars);
-            files = [...new Set(files)].filter((file) => {
-              try {
-                return statSync(file).isFile();
-              } catch {
-                return false;
-              }
-            });
-            if (!files.length) {
-              throw new Error('没有找到产物：检查「语言」里的产物 glob，或改成只发源码');
-            }
+          // 产物只从「打包」写下的清单里拿，这里不跑任何打包命令
+          const manifest = await readManifest(innerCtx.runId);
+          const files = manifest ? existingFiles(manifest.files || []) : [];
+          if (files.length) {
+            api.log(`使用「${manifest.recipeLabel || '打包'}」的 ${files.length} 个产物`);
           } else {
-            api.log('只发源码：不上传附件，源码由 GitHub 自动附带');
+            api.log('没有打包产物：不上传附件，源码由 GitHub 自动附带');
           }
 
           const payload = {
@@ -395,9 +294,7 @@ const target = {
           api.link(release.html_url, '查看 Release');
         },
       },
-    );
-
-    return steps;
+    ];
   },
 
   summary() {

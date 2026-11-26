@@ -67,6 +67,11 @@ function toast(text, bad = false) {
 const esc = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 
+function verTag(version) {
+  const text = String(version || '').trim();
+  return text ? `v${esc(text)}` : 'v—';
+}
+
 function initials(name) {
   const raw = String(name || '?').replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, ' ');
   const words = raw.trim().split(/\s+/).filter(Boolean);
@@ -280,7 +285,7 @@ function renderProjects() {
           <span class="project-name">${esc(item.displayName || item.name)}</span>
           <span class="project-meta">
             ${item.langShort ? `<span class="lang-pill" style="border-color:${esc(item.langColor || '#475569')}66;color:${esc(item.langColor || '#94a3b8')}">${esc(item.langShort)}</span>` : '<span class="lang-pill none">无档案</span>'}
-            <span class="project-ver">v${esc(item.version || '0.0.0')}</span>
+            <span class="project-ver" title="${item.version ? `v${esc(item.version)}` : '没读到版本号'}">${item.version ? `v${esc(item.version)}` : 'v—'}</span>
             ${item.private ? '<span>私有</span>' : ''}
           </span>
         </span>
@@ -309,7 +314,7 @@ function renderRecent() {
       .map(
         (item) => `<button class="recent-item" data-recent="${esc(item.dir)}" title="${esc(item.dir)}">
           <span class="dot ${item.status === 'done' ? 'ok' : 'bad'}" style="width:5px;height:5px"></span>
-          <span class="recent-name">${esc(item.name)} <span style="color:#64748b">v${esc(item.version)}</span></span>
+          <span class="recent-name">${esc(item.name)} <span style="color:#64748b">${verTag(item.version)}</span></span>
           <span class="recent-when">${esc(timeAgo(item.at))}</span>
         </button>`,
       )
@@ -586,11 +591,12 @@ function renderRun(panel) {
     )
     .join('');
 
+  const onlyBuild = Array.isArray(run.targetIds) && run.targetIds.length === 1 && run.targetIds[0] === 'build';
   let result = '';
   if (run.status === 'done') {
     result = `<div class="result-card done">
       <div class="result-title">${ICONS.check} 发布完成</div>
-      <div class="result-sub">${esc(run.name)} v${esc(run.version || '')} 已经发到你勾选的平台。</div>
+      <div class="result-sub">${esc(run.name)} ${verTag(run.version)} ${onlyBuild ? '打包完成，产物留在平台目录里。' : '已经发到你勾选的平台。'}</div>
       ${links ? `<div class="link-row">${links}</div>` : ''}
     </div>`;
   } else if (run.status === 'failed') {
@@ -614,7 +620,7 @@ function renderRun(panel) {
     <div class="run-head">
       <button class="back-btn" data-act="back" title="返回">${ICONS.back}</button>
       <div style="flex:1;min-width:0">
-        <div class="panel-title"><h1>${esc(run.name)}</h1><span class="meta-chip"><code>v${esc(run.version || '—')}</code></span></div>
+        <div class="panel-title"><h1>${esc(run.name)}</h1><span class="meta-chip"><code>${verTag(run.version)}</code></span></div>
         <div class="meta-row" style="margin-top:6px">
           <span class="run-status ${esc(run.status)}">${run.status === 'running' ? '<span class="pulse"></span>' : ''}${esc(statusText)}</span>
           <span class="meta-chip">${esc(timeAgo(run.startedAt))}开始</span>

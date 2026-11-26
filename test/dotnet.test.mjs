@@ -36,20 +36,15 @@ test('.NET 项目：识别为 dotnet、读到版本、给出打包方式与 zip 
     assert.equal(ctx.name, 'TrayDemo', '名称取 AssemblyName');
     assert.equal(path.basename(ctx.projectFile), 'App.csproj');
 
-    const release = getTarget('github-release');
-    const fields = await release.fields(ctx);
+    const build = getTarget('build');
+    const fields = await build.fields(ctx);
     const recipe = fields.find((field) => field.key === 'recipe');
     assert.ok(recipe.options.some((option) => option.value === 'portable'), '应该有 dotnet publish 打包方式');
     assert.equal(recipe.default, 'portable', '默认选便携版 zip');
 
-    const steps = await release.steps(ctx, { recipe: 'portable' });
-    const keys = steps.map((step) => step.key);
-    assert.deepEqual(keys.slice(0, 3), [
-      'github-release/preflight',
-      'github-release/cmd-1',
-      'github-release/archive',
-    ]);
-    assert.ok(keys.includes('github-release/release'));
+    const keys = (await build.steps(ctx, { recipe: 'portable' })).map((step) => step.key);
+    assert.deepEqual(keys, ['build/preflight', 'build/cmd-1', 'build/collect']);
+    assert.equal(keys[keys.length - 1], 'build/collect', '打包最后写 manifest');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

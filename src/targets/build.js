@@ -1,0 +1,192 @@
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { humanDuration } from '../lib/proc.js';
+import { buildDirFor, collectArtifacts, existingFiles, readManifest, runCommandStep, writeManifest } from '../lib/build.js';
+import { defaultVars, expandPlaceholders, resolveRecipe, resolveRecipeArtifacts, resolveRecipes } from '../lib/languages.js';
+import { withDefaults } from './index.js';
+
+/**
+ * 打包目标：跟语言无关，只认「语言档案里的 recipe」。
+ *
+ * 它只干一件事——把项目变成文件，写进 `.data/build/<runId>/manifest.json`；
+ * 之后哪个平台要发、发几次、什么时候发，都只读这份 manifest，不再碰打包命令。
+ */
+
+function appName(ctx) {
+  return ctx.pkg?.productName || ctx.pkg?.name || ctx.name;
+}
+
+function recipeLabel(recipe) {
+  return recipe?.label || recipe?.id || '打包';
+}
+
+async function pickRecipes(ctx) {
+  return resolveRecipes(ctx.lang?.profile, ctx);
+}
+
+export default {
+  id: 'build',
+  title: '打包',
+  blurb: '跑这个项目语言档案里的打包命令，产物放进平台目录，所有发布平台共用。',
+  requires: [],
+
+  detect(ctx) {
+    const profile = ctx.lang?.profile;
+    if (!profile) return { ok: false, reason: '没有匹配到语言档案，不知道该怎么打包' };
+    if (!profile.recipes?.length) return { ok: false, reason: `「${profile.title}」档案还没有打包方式，去右上角「语言」里加一条` };
+    return { ok: true };
+  },
+
+  async fields(ctx) {
+    const recipes = await pickRecipes(ctx);
+    const first = recipes[0];
+    return [
+      {
+        key: 'recipe',
+        label: '打包方式',
+        type: 'select',
+        default: first?.id || '',
+        // 一个都没有时也给个占位项，免得界面出现空下拉
+        options: recipes.length
+          ? recipes.map((recipe) => ({ value: recipe.id, label: recipeLabel(recipe) }))
+          : [{ value: '', label: '（没有可用的打包方式）' }],
+        hint: '命令来自「语言档案」，可以在右上角「语言」里改',
+      },
+    ];
+  },
+
+  async inspect(ctx, options) {
+    const items = [];
+    const push = (level, title, detail) => items.push({ level, title, ...(detail ? { detail } : {}) });
+    const profile = ctx.lang?.profile;
+    const recipes = await pickRecipes(ctx);
+    const resolved = withDefaults(await this.fields(ctx), options);
+    const recipe = recipes.find((item) => item.id === resolved.recipe) || recipes[0] || null;
+
+    if (!profile) push('block', '没有匹配到语言档案', '去右上角「语言」里加一条识别规则');
+    else push('ok', `按「${profile.title}」档案打包`);
+
+    if (!recipes.length) push('block', '这个档案没有打包方式', '去「语言」里给它加一条');
+
+    if (recipe) {
+      push('ok', `打包方式：${recipeLabel(recipe)}`, `${(recipe.commands || []).length} 条命令`);
+      const version = String(ctx.version || '');
+      push(
+        version ? 'ok' : 'warn',
+        version ? `版本 ${version}` : '没读到版本号',
+        version ? '' : '产物名里的 {version} 会是空的，去「语言」里检查版本文件',
+      );
+      const vars = defaultVars(ctx, { out: buildDirFor('(运行 id)') });
+      if (recipe.archive) {
+        push('ok', `打包成 ${expandPlaceholders(recipe.archive.name || '{name}-{version}.zip', vars)}`, '压缩后再交给发布平台');
+      }
+      if (recipe.artifacts?.length) {
+        const found = await resolveRecipeArtifacts(recipe, ctx, defaultVars(ctx, { out: buildDirFor('latest') })).catch(() => []);
+        push(
+          found.length ? 'ok' : 'warn',
+          found.length ? `产物已经有 ${found.length} 个` : '产物还没生成',
+          found.length ? '' : '点开始发布时会先跑打包命令',
+        );
+      }
+      if (!recipe.artifacts?.length && !recipe.archive) {
+        push('warn', '这个打包方式没声明产物', '发布平台会拿不到文件；只发源码可以忽略');
+      }
+    }
+
+    return { items, ready: !items.some((item) => item.level === 'block'), options: resolved };
+  },
+
+  async steps(ctx, options) {
+    const recipes = await pickRecipes(ctx);
+    const resolved = withDefaults(await this.fields(ctx), options);
+    const recipe = recipes.find((item) => item.id === resolved.recipe) || recipes[0] || null;
+    // 正常情况走不到这里：detect 已经把没有打包方式的项目拦下了
+    if (!recipe) return [];
+
+    const commands = (recipe.commands || []).filter((entry) => (typeof entry === 'string' ? entry : entry?.run));
+    const steps = [
+      {
+        key: 'build/preflight',
+        title: '准备打包目录',
+        async run(innerCtx, api) {
+          const version = String(innerCtx.version || '');
+          if (!version) api.log('没读到版本号：{version} 会是空的，产物名可能不对', 'warn');
+          api.log(`打包方式：${recipeLabel(recipe)}（${commands.length} 条命令）`);
+          api.log(`产物目录：${api.outDir}`);
+          // 打包命令常常要求输出目录已经存在（npm pack 就是这样）
+          await mkdir(api.outDir, { recursive: true });
+          api.progress(100, '目录已就绪');
+        },
+      },
+    ];
+
+    commands.forEach((entry, index) => {
+      steps.push({
+        key: `build/cmd-${index + 1}`,
+        title: commandTitle(entry),
+        async run(innerCtx, api) {
+          const prepared = await runCommandStep(entry, innerCtx, api.outDir);
+          if (prepared.skipped) return { skipped: prepared.skipped };
+          api.log(`$ ${prepared.line}`);
+          const started = Date.now();
+          const res = await api.runLine(prepared.line, { timeoutMs: 3600000 });
+          if (res.code !== 0) throw new Error(`命令失败（退出码 ${res.code | 0}）：${prepared.line}`);
+          api.log(`用时 ${humanDuration(Date.now() - started)}`);
+        },
+      });
+    });
+
+    steps.push({
+      key: 'build/collect',
+      title: '收集产物',
+      async run(innerCtx, api) {
+        const version = String(innerCtx.version || '');
+        const { files, zipPath } = await collectArtifacts(recipe, innerCtx, {
+          outDir: api.outDir,
+          log: (line, level) => api.log(line, level),
+        });
+        const manifest = {
+          runId: String(innerCtx.runId || ''),
+          dir: innerCtx.dir,
+          name: appName(innerCtx),
+          version,
+          recipeId: recipe.id,
+          recipeLabel: recipeLabel(recipe),
+          outDir: api.outDir,
+          files,
+          zip: zipPath,
+          artifactCount: files.length,
+          at: new Date().toISOString(),
+        };
+        const file = await writeManifest(innerCtx.runId, manifest);
+        innerCtx.artifacts = files;
+
+        if (!files.length) {
+          api.log('没有收集到产物：发布平台会按「只发源码」处理', 'warn');
+          api.progress(100, '没有产物');
+          return;
+        }
+        for (const item of files) api.log(`产物：${path.relative(innerCtx.dir, item) || item}`);
+        api.log(`清单：${file}`);
+        api.progress(100, `${files.length} 个文件`);
+      },
+    });
+
+    return steps;
+  },
+};
+
+/** 命令标题：第一行，去掉明显的占位符噪音，太长就截断 */
+function commandTitle(entry) {
+  const run = typeof entry === 'string' ? entry : entry?.run || '';
+  const head = String(run).split('\n')[0].trim();
+  const text = head.length > 26 ? `${head.slice(0, 26)}…` : head;
+  return text || '执行命令';
+}
+
+// 供别处复用：读已有产物（发布平台判断「这次要不要传附件」时用）
+export async function readBuildManifest(runId) {
+  const manifest = await readManifest(runId);
+  if (!manifest) return null;
+  return { ...manifest, files: existingFiles(manifest.files || []) };
+}

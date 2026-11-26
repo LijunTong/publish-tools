@@ -17,7 +17,7 @@ const MAX_LOG_LINES = 600;
 const MAX_HISTORY = 100;
 const runs = new Map();
 
-const BASE_CTX_KEYS = new Set(['dir', 'name', 'pkgName', 'pkg', 'version', 'info', 'projectFile', 'lang', 'git', 'iconFile', 'env']);
+const BASE_CTX_KEYS = new Set(['dir', 'name', 'pkgName', 'pkg', 'version', 'info', 'projectFile', 'lang', 'git', 'iconFile', 'env', 'runId']);
 
 /* ---------------------------------- 存档 ---------------------------------- */
 
@@ -251,6 +251,7 @@ async function execute(run) {
     return;
   }
   Object.assign(ctx, run.ctxState || {});
+  ctx.runId = run.id;
 
   let plan;
   try {
@@ -353,7 +354,9 @@ async function buildPlan(ctx, run) {
       run: (innerCtx, api) => bumpVersion(innerCtx, run, api),
     });
   }
-  for (const id of run.targetIds) {
+  // 按注册表顺序执行：打包排在前面，发布平台读它写下的 manifest
+  const ordered = targets.map((t) => t.id).filter((id) => run.targetIds.includes(id));
+  for (const id of ordered) {
     const target = getTarget(id);
     if (!target) throw new Error(`未知的发布目标：${id}`);
     const detect = target.detect(ctx) || {};
@@ -411,8 +414,6 @@ function finalize(run) {
 export async function createRun(body = {}) {
   const dir = String(body.dir || '').trim();
   if (!dir || !existsSync(dir)) throw new Error('项目目录不存在：' + (dir || '(空)'));
-  if (!existsSync(path.join(dir, 'package.json'))) throw new Error('这个目录里没有 package.json');
-
   const selected = Array.isArray(body.targets) ? body.targets.map((item) => String(item)).filter(Boolean) : [];
   const known = new Set(targets.map((t) => t.id));
   for (const id of selected) {

@@ -34,6 +34,7 @@ export default {
 | `ctx.git` | `{ isRepo, github: {owner,repo,slug}, branch, defaultBranch, dirty, dirtyCount, upstream, ahead, behind, lastTag, topLevel, isRepoSelf }`；列表页做轻量探测时可能是 `null` |
 | `ctx.iconFile` | 自动找到的图标相对路径，没有则 `''` |
 | `ctx.env` | `{ node, platform }` |
+| `ctx.runId` | 本次运行 id；打包写 manifest、发布读 manifest 都靠它 |
 
 **`detect` 必须容忍 `ctx.git === null`**：列表页只为徽标做零 I/O 的探测。
 这种情况返回 `{ ok: true, partial: true }`。
@@ -77,6 +78,24 @@ export default {
 
 `run` 里可以用 `ctx` 在步骤之间传递中间产物（例：市场适配器把 YAML 放进
 `ctx.marketEntry` 给下一步用）。
+
+## 打包与发布的分工（重要）
+
+**发布目标里不许写打包命令。** 打包是独立目标 `src/targets/build.js` 的事：
+
+1. 它按 `ctx.lang.profile.recipes` 跑命令，产物收进 `api.outDir`；
+2. 最后写 `.data/build/<ctx.runId>/manifest.json`：
+   ```json
+   { "runId": "…", "dir": "…", "name": "…", "version": "1.0.2",
+     "recipeId": "portable", "recipeLabel": "便携版 zip（dotnet publish）",
+     "outDir": "…", "files": ["…zip"], "zip": "…zip", "artifactCount": 1, "at": "…" }
+   ```
+3. 发布目标只做 `readManifest(ctx.runId)` + `existingFiles(manifest.files)`，拿不到就按「只发源码」处理。
+
+这样新增平台（PyPI / Docker Hub / 内网制品库）只需要写「怎么传文件」，不用关心项目是 .NET 还是 Rust。
+辅助函数在 `src/lib/build.js`：`readManifest` / `writeManifest` / `existingFiles` / `collectArtifacts` / `runCommandStep` / `buildDirFor`。
+
+注册表顺序就是执行顺序，`build` 必须排在所有发布平台前面。
 
 ## 语言档案（打包方式从哪来）
 

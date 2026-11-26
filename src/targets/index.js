@@ -1,14 +1,16 @@
+import build from './build.js';
 import market from './market.js';
 import npm from './npm.js';
 import githubRelease from './github-release.js';
 
 /**
- * 发布目标注册表 —— 数组顺序就是界面上的顺序。
+ * 发布目标注册表 —— 数组顺序就是界面上的顺序，也是执行顺序。
  *
+ * 打包必须排在所有发布平台前面：它写 manifest，平台读 manifest。
  * 新增一个平台：写一个实现契约的模块，在这里 import 并加进数组即可，
  * 前端、执行器、历史与存档都不需要改。契约见 ./README.md。
  */
-export const targets = [market, npm, githubRelease];
+export const targets = [build, market, npm, githubRelease];
 
 export function getTarget(id) {
   return targets.find((t) => t.id === id) || null;

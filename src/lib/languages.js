@@ -49,6 +49,13 @@ export const BUILTIN = [
         commands: [{ run: 'npm run build', when: { script: 'build' } }],
         artifacts: ['dist/**/*'],
       },
+      {
+        // 兜底：没有构建脚本的 Node 项目也得能产出一个文件交给发布平台
+        id: 'tarball',
+        label: '源码包（npm pack）',
+        commands: ['npm pack --pack-destination "{out}"'],
+        artifacts: ['{out}/*.tgz'],
+      },
     ],
   },
   {

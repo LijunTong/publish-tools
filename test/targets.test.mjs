@@ -38,7 +38,7 @@ test('字段声明完整：key/label/type 齐全，select 有 options，text 默
   });
   try {
     const ctx = await buildContext(dir);
-    for (const target of targets) {
+    for (const target of targets.filter((item) => item.detect(ctx).ok === true)) {
       const fields = await resolveFields(target, ctx);
       const keys = new Set();
       for (const field of fields) {
@@ -76,7 +76,7 @@ test('步骤 key 全局唯一且带标题', async () => {
   try {
     const ctx = await buildContext(dir);
     const keys = new Set();
-    for (const target of targets) {
+    for (const target of targets.filter((item) => item.detect(ctx).ok === true)) {
       const steps = await resolveSteps(target, ctx, {});
       assert.ok(steps.length >= 2, `${target.id} 至少要有 preflight + 动手两步`);
       for (const step of steps) {
@@ -106,24 +106,56 @@ test('detectAll 对没有 dsh.bundle.patch 的项目不会挑中市场', async (
   }
 });
 
-test('GitHub Release：没有打包配置也能发（只发源码，跳过打包三步）', async () => {
+test('打包：按语言档案的打包方式出步骤，产物交给发布平台', async () => {
+  const { getTarget } = await import('../src/targets/index.js');
+  const build = getTarget('build');
+  const dir = await makeProject({ name: 'desk-app', version: '2.0.0', description: 'Desk app.', build: { appId: 'com.demo.desk' } });
+  try {
+    const ctx = await buildContext(dir);
+    assert.equal(ctx.lang?.id, 'node');
+    assert.equal(build.detect(ctx).ok, true);
+    const fields = await build.fields(ctx);
+    const recipe = fields.find((field) => field.key === 'recipe');
+    assert.ok(recipe.options.some((option) => option.value === 'electron'), 'node 项目要有 electron 打包方式');
+    const keys = (await build.steps(ctx, { recipe: 'electron' })).map((step) => step.key);
+    assert.equal(keys[0], 'build/preflight');
+    assert.ok(keys.includes('build/cmd-1'), '每条命令一步');
+    assert.equal(keys[keys.length - 1], 'build/collect', '最后一步写 manifest');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('打包：认不出语言时给出去改档案的提示', async () => {
+  const { getTarget } = await import('../src/targets/index.js');
+  const build = getTarget('build');
+  const dir = await mkdtemp(path.join(tmpdir(), 'publish-tools-unknown-'));
+  try {
+    const ctx = await buildContext(dir);
+    assert.equal(ctx.lang, null);
+    const detect = build.detect(ctx);
+    assert.equal(detect.ok, false);
+    assert.match(detect.reason, /没有匹配到语言档案/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('GitHub Release：不再有打包字段，固定五步，产物只从 manifest 读', async () => {
   const { getTarget } = await import('../src/targets/index.js');
   const release = getTarget('github-release');
   const dir = await makeProject({ name: 'plain-app', version: '1.2.0', description: 'Plain app.' });
   try {
     const ctx = await buildContext(dir);
-    // 临时目录不是 git 仓库：detect 拦下的是「没有仓库」，而不再是「没有打包配置」
+    // 临时目录不是 git 仓库：detect 拦下的是「没有仓库」
     const detect = release.detect(ctx);
     assert.equal(detect.ok, false);
     assert.match(detect.reason, /不是一个 git 仓库/);
 
     const fields = await release.fields(ctx);
-    const recipe = fields.find((field) => field.key === 'recipe');
-    assert.deepEqual(recipe.options.map((option) => option.value), ['source']);
-    assert.equal(recipe.default, 'source');
+    assert.deepEqual(fields.map((field) => field.key), ['tagPrefix', 'notes', 'prerelease']);
 
-    const steps = await release.steps(ctx, { recipe: 'source' });
-    const keys = steps.map((step) => step.key);
+    const keys = (await release.steps(ctx, {})).map((step) => step.key);
     assert.deepEqual(keys, [
       'github-release/preflight',
       'github-release/tag',
@@ -131,32 +163,6 @@ test('GitHub Release：没有打包配置也能发（只发源码，跳过打包
       'github-release/pushTag',
       'github-release/release',
     ]);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('GitHub Release：有 electron-builder 配置时默认打安装包，也能切成只发源码', async () => {
-  const { getTarget } = await import('../src/targets/index.js');
-  const release = getTarget('github-release');
-  const dir = await makeProject({
-    name: 'desk-app',
-    version: '2.0.0',
-    description: 'Desk app.',
-    build: { appId: 'com.demo.desk', productName: 'Desk' },
-  });
-  try {
-    const ctx = await buildContext(dir);
-    const fields = await release.fields(ctx);
-    const recipe = fields.find((field) => field.key === 'recipe');
-    assert.deepEqual(recipe.options.map((option) => option.value), ['source', 'electron']);
-    assert.equal(recipe.default, 'electron');
-
-    const packaged = (await release.steps(ctx, { recipe: 'electron' })).map((step) => step.key);
-    assert.ok(packaged.includes('github-release/cmd-1'), '打包方式要拆成命令步骤');
-    const sourceOnly = (await release.steps(ctx, { recipe: 'source' })).map((step) => step.key);
-    assert.ok(!sourceOnly.includes('github-release/cmd-1'), '源码模式不打包');
-    assert.equal(sourceOnly.length, packaged.length - 3);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
