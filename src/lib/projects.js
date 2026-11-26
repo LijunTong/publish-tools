@@ -70,7 +70,7 @@ function summarize(dir, pkg, profile, info) {
     keywords: Array.isArray(pkg?.keywords) ? pkg.keywords.filter((k) => typeof k === 'string') : [],
     langId: profile?.id || '',
     langTitle: profile?.title || '未识别',
-    langShort: profile?.short || '?',
+    langShort: profile?.short || '',
     langColor: profile?.color || '',
     langFile: info.file ? path.relative(dir, info.file) || path.basename(info.file) : '',
     badges,

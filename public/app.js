@@ -30,6 +30,8 @@ const ICONS = {
   check: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5L20 6"/></svg>',
   folder: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
   flame: '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22c4 0 7-2.7 7-6.5 0-4.5-4.5-6-5.5-11-2.5 2-4 4.5-4 6.5 0 1 .3 1.8.8 2.5-1.3-.3-2.3-1.5-2.3-3C6 12 5 13.5 5 15.5 5 19.3 8 22 12 22Z"/></svg>',
+  build: '<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5 12 3l9 5.5V16l-9 5-9-5Z"/><path d="m3 8.5 9 5 9-5M12 13.5V21"/></svg>',
+  refresh: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 6"/><path d="M20 5v6h-6"/></svg>',
 };
 
 /* ---------------------------------- 工具 ---------------------------------- */
@@ -164,6 +166,10 @@ async function boot() {
   if (hashId && (await openRunById(hashId))) return;
 
   // 地址栏带 ?lang=1 打开语言档案，?lang=<id> 直接编辑那个档案
+  // ?browse=1 / ?browse=<dir>：直接打开目录浏览器（截图与深链都用得上）
+  const browseParam = new URLSearchParams(location.search).get('browse');
+  if (browseParam) addRootFlow(browseParam === '1' ? '' : browseParam);
+
   const langParam = new URLSearchParams(location.search).get('lang');
   if (langParam) {
     try {
@@ -322,6 +328,42 @@ function renderRecent() {
 }
 
 /* ---------------------------------- 主面板 -------------------------------- */
+// 底部条单独成函数：单卡重算时只换这一条，不整页重画
+function actionBarHtml() {
+  const info = state.inspect;
+  if (!info) return '';
+  const selectedTargets = info.targets.filter((t) => state.sel.targets.has(t.id));
+  const bump = state.sel.bump;
+  const project = info.project || {};
+  const targetVersion =
+    bump === 'none'
+      ? project.version
+      : info.bump?.options?.find((opt) => opt.level === bump)?.value || nextVersion(project.version, bump);
+
+  const summaryBits = [];
+  const platformCount = selectedTargets.filter((t) => t.id !== 'build').length;
+  const onlyBuild = selectedTargets.length === 1 && selectedTargets[0].id === 'build';
+  if (!selectedTargets.length) summaryBits.push('还没有勾选');
+  else if (onlyBuild) summaryBits.push('只打包');
+  else summaryBits.push(platformCount > 1 ? `打包 + ${platformCount} 个平台` : selectedTargets.some((t) => t.id === 'build') ? '打包 + 1 个平台' : '1 个平台');
+  if (bump !== 'none') summaryBits.push(`版本 → ${targetVersion}`);
+  const willDo = selectedTargets.map((t) => t.title).join(' · ');
+  const blocked = selectedTargets.filter((t) => t.blocked);
+
+  return `<div class="action-bar">
+      <div class="action-summary">
+        <strong>${esc(summaryBits.join(' · '))}</strong>
+        <span>${esc(willDo || '勾选上面的卡片后开始')}</span>
+      </div>
+      <div class="action-buttons">
+        ${blocked.length ? `<button class="btn btn-ghost" disabled title="${esc(blocked.map((t) => t.title).join('、'))} 有阻塞项">有阻塞项</button>` : ''}
+        <button class="btn btn-primary" data-act="start" ${selectedTargets.length && !blocked.length ? '' : 'disabled'}>
+          ${onlyBuild ? '开始打包' : '开始发布'} ${ICONS.arrow}
+        </button>
+      </div>
+    </div>`;
+}
+
 function renderPanel() {
   const panel = $('#panel');
   if (!panel) return;
@@ -423,30 +465,7 @@ function renderPanel() {
 
   const cardsHtml = info.targets.map((card) => targetCard(card)).join('');
 
-  const summaryBits = [];
-  const platformCount = selectedTargets.filter((t) => t.id !== 'build').length;
-  const onlyBuild = selectedTargets.length === 1 && selectedTargets[0].id === 'build';
-  if (!selectedTargets.length) summaryBits.push('还没有勾选');
-  else if (onlyBuild) summaryBits.push('只打包');
-  else summaryBits.push(platformCount > 1 ? `打包 + ${platformCount} 个平台` : (selectedTargets.some((t) => t.id === 'build') ? '打包 + 1 个平台' : '1 个平台'));
-  if (bump !== 'none') summaryBits.push(`版本 → ${targetVersion}`);
-  const willDo = selectedTargets.map((t) => t.title).join(' · ');
-
-  const blocked = selectedTargets.filter((t) => t.blocked);
-
-  const actionHtml = `
-    <div class="action-bar">
-      <div class="action-summary">
-        <strong>${esc(summaryBits.join(' · '))}</strong>
-        <span>${esc(willDo || '勾选上面的卡片后开始')}</span>
-      </div>
-      <div class="action-buttons">
-        ${blocked.length ? `<button class="btn btn-ghost" disabled title="${esc(blocked.map((t) => t.title).join('、'))} 有阻塞项">有阻塞项</button>` : ''}
-        <button class="btn btn-primary" data-act="start" ${selectedTargets.length && !blocked.length ? '' : 'disabled'}>
-          ${onlyBuild ? '开始打包' : '开始发布'} ${ICONS.arrow}
-        </button>
-      </div>
-    </div>`;
+  const actionHtml = actionBarHtml();
 
   const panelEl = $('#panel');
   panelEl.innerHTML = `<div class="panel-inner">${headHtml}${bumpHtml}<div class="section-label">打包与发布</div>${cardsHtml}${actionHtml}</div>`;
@@ -508,13 +527,14 @@ function targetCard(card) {
           checks ? `<div class="checks">${checks}</div>` : ''
         }`;
 
-  return `<article class="target${on ? ' on' : ''}${unavailable ? ' unavailable' : on ? '' : ' off'}">
+  return `<article class="target${on ? ' on' : ''}${unavailable ? ' unavailable' : on ? '' : ' off'}" data-card-id="${esc(card.id)}">
     <div class="target-head">
       <div class="target-icon">${icon}</div>
       <div class="target-text">
         <div class="target-title">${esc(card.title)}</div>
         <div class="target-blurb">${esc(card.blurb || '')}</div>
       </div>
+      <button class="card-recheck" data-card-recheck="${esc(card.id)}" title="重新检测这张卡">${ICONS.refresh}</button>
       <label class="switch">
         <input type="checkbox" data-target="${esc(card.id)}" ${on ? 'checked' : ''} ${unavailable ? 'disabled' : ''}>
         <span></span>
@@ -797,31 +817,71 @@ async function selectProject(dir) {
   }
 }
 
-// 下拉选项会改变检查项（比如 Release 的「只发源码 / 安装包」），改完重算一次
-async function recheck() {
+// 选项会改变检查项（打包方式、分类、描述……），改完重算；单张卡也能单独重算
+async function recheck(onlyId) {
   const dir = state.selected;
   if (!dir || !state.inspect) return;
   const options = {};
   for (const [id, value] of Object.entries(state.sel.options)) options[id] = { ...value };
+  if (onlyId) state.cardBusy = onlyId;
   try {
     const info = await api('/api/inspect', { method: 'POST', body: { dir, options } });
     if (state.selected !== dir) return;
+
+    if (onlyId) {
+      const fresh = (info.targets || []).find((card) => card.id === onlyId);
+      if (!fresh) return;
+      const targets = (state.inspect.targets || []).map((card) => (card.id === onlyId ? fresh : card));
+      state.inspect = { ...state.inspect, targets };
+      state.sel.options[onlyId] = { ...(fresh.options || {}) };
+      if (!fresh.detect?.ok || fresh.blocked) state.sel.targets.delete(onlyId);
+      else if (fresh.enabled && !state.sel.manualOff?.has(onlyId)) state.sel.targets.add(onlyId);
+      renderCard(fresh);
+      renderActionBar();
+      return;
+    }
+
     state.inspect = info;
     const next = new Set();
     for (const card of info.targets) {
       if (!card.detect.ok) continue;
       if (card.enabled && !state.sel.manualOff?.has(card.id)) next.add(card.id); // 变合格 → 自动选上
       else if (state.sel.targets.has(card.id) && !card.blocked) next.add(card.id); // 仍可发，保留勾选
-      // 变不合格或用户手关的，保持关闭
     }
     state.sel.targets = next;
-    for (const card of info.targets) {
-      state.sel.options[card.id] = { ...(card.options || {}), ...(options[card.id] || {}) };
-    }
+    // 服务端返回的是合并后的最终选项，直接采用，避免把旧值盖回去
+    for (const card of info.targets) state.sel.options[card.id] = { ...(card.options || {}) };
     renderPanel();
   } catch (err) {
     toast(err.message, true);
+  } finally {
+    if (onlyId) state.cardBusy = '';
   }
+}
+
+/** 只重画一张卡，避免整页重渲染把别的输入框光标弄丢 */
+function renderCard(card) {
+  const node = document.querySelector(`[data-card-id="${card.id}"]`);
+  if (!node) {
+    renderPanel();
+    return;
+  }
+  const holder = document.createElement('div');
+  holder.innerHTML = targetCard(card);
+  const fresh = holder.firstElementChild;
+  node.replaceWith(fresh);
+}
+
+/** 只更新底部条（勾选/阻塞状态变了，但卡片没重画时用） */
+function renderActionBar() {
+  const bar = document.querySelector('.action-bar');
+  if (!bar) {
+    renderPanel();
+    return;
+  }
+  const holder = document.createElement('div');
+  holder.innerHTML = actionBarHtml();
+  bar.replaceWith(holder.firstElementChild);
 }
 
 async function startRun() {
@@ -993,19 +1053,77 @@ function openCredsModal() {
   modal.hidden = false;
 }
 
-async function addRootFlow() {
+async function addRootFlow(startPath) {
   try {
-    const picked = await api('/api/dialog/folder', { method: 'POST' });
-    if (picked.cancelled) return;
-    if (!picked.path) {
-      toast(picked.error || '没选到目录', true);
-      return;
-    }
-    await applySettings({ addRoot: picked.path });
-    openRootModal();
+    const start = startPath || state.boot?.settings?.activeRoot || '';
+    state.browse = await api('/api/fs/browse?path=' + encodeURIComponent(start));
+    renderBrowseModal();
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+// 目录浏览器：服务端列目录，网页里点进去选，避免系统弹窗在后台进程里卡死
+function crumbsOf(dir) {
+  if (!dir) return [];
+  const parts = dir.split(/[\\/]+/).filter(Boolean);
+  const isWin = /^[a-zA-Z]:/.test(dir);
+  const out = [];
+  let acc = isWin ? parts[0] + '\\' : '/';
+  out.push({ name: acc, path: acc });
+  for (let index = isWin ? 1 : 0; index < parts.length; index += 1) {
+    acc = isWin ? acc + parts[index] + '\\' : acc.replace(/\/$/, '') + '/' + parts[index];
+    out.push({ name: parts[index], path: acc.replace(/[\\/]$/, '') });
+  }
+  return out;
+}
+
+function renderBrowseModal() {
+  const data = state.browse || { path: '', items: [], drives: [] };
+  const crumbs = crumbsOf(data.path);
+  const rows = (data.items || [])
+    .map(
+      (item) => `<button class="dir-row" data-nav="${esc(item.path)}">
+        <span class="dir-ico">${item.isProject ? ICONS.folder : ICONS.folder}</span>
+        <span class="dir-name">${esc(item.name)}</span>
+        ${item.isRepo ? '<span class="dir-tag">git</span>' : ''}
+        ${item.isProject ? '<span class="dir-tag on">项目</span>' : ''}
+        <span class="dir-enter">›</span>
+      </button>`,
+    )
+    .join('');
+
+  const drives = (data.drives || [])
+    .map((drive) => `<button class="chip-btn${data.path === drive.path ? ' on' : ''}" data-nav="${esc(drive.path)}">${esc(drive.name)}</button>`)
+    .join('');
+
+  const modal = $('#modal');
+  modal.innerHTML = `<div class="modal-card">
+    <div class="modal-head">
+      <div class="modal-title">添加扫描目录</div>
+      <button class="back-btn" data-close="1" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="crumb-bar">
+        ${
+          data.parent
+            ? `<button class="crumb up" data-nav="${esc(data.parent)}" title="上一层">↑</button>`
+            : ''
+        }
+        ${crumbs
+          .map((crumb) => `<button class="crumb" data-nav="${esc(crumb.path)}">${esc(crumb.name)}</button>`)
+          .join('<span class="crumb-sep">/</span>')}
+      </div>
+      ${data.drives?.length > 1 ? `<div class="chip-row">${drives}</div>` : ''}
+      <div class="dir-list">${rows || '<div class="empty" style="min-height:100px;padding:16px"><p>这里没有子目录，可以直接选这个目录</p></div>'}</div>
+      <div class="field-hint" style="margin-top:10px">${esc(data.path || '选一个盘')}${data.isProject ? ' · 这层就是项目目录' : ''}</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost btn-sm" data-close="1">取消</button>
+      <button class="btn btn-primary btn-sm" data-pick-dir="${esc(data.path || '')}" ${data.path ? '' : 'disabled'}>选这个目录</button>
+    </div>
+  </div>`;
+  modal.hidden = false;
 }
 
 async function applySettings(patch) {
@@ -1458,7 +1576,7 @@ function bindEvents() {
   $('#lang-btn').addEventListener('click', () => openLanguagesModal().catch((err) => toast(err.message, true)));
   $('#root-btn').addEventListener('click', () => openRootModal());
   $('#creds-btn').addEventListener('click', () => openCredsModal());
-  $('#add-root').addEventListener('click', () => addRootFlow().catch((err) => toast(err.message, true)));
+  $('#add-root').addEventListener('click', () => addRootFlow());
   $('#refresh-btn').addEventListener('click', async (event) => {
     const button = event.currentTarget;
     button.classList.add('spin');
@@ -1482,6 +1600,11 @@ function bindEvents() {
       renderPanel();
       return;
     }
+    const cardRecheck = event.target.closest('[data-card-recheck]');
+    if (cardRecheck) {
+      recheck(cardRecheck.dataset.cardRecheck);
+      return;
+    }
     const act = event.target.closest('[data-act]')?.dataset.act;
     if (act === 'start') startRun();
     else if (act === 'cancel') cancelRun();
@@ -1500,7 +1623,13 @@ function bindEvents() {
         state.sel.targets.delete(checkbox.dataset.target);
         state.sel.manualOff?.add(checkbox.dataset.target);
       }
-      renderPanel();
+      const card = (state.inspect?.targets || []).find((item) => item.id === checkbox.dataset.target);
+      const article = checkbox.closest('.target');
+      if (card && article) {
+        article.classList.toggle('on', checkbox.checked);
+        article.classList.toggle('off', !checkbox.checked);
+      }
+      renderActionBar();
       return;
     }
     const control = event.target.closest('[data-opt]');
@@ -1508,16 +1637,19 @@ function bindEvents() {
       const { opt, key } = control.dataset;
       state.sel.options[opt] = state.sel.options[opt] || {};
       state.sel.options[opt][key] = control.type === 'checkbox' ? control.checked : control.value;
-      if (control.tagName === 'SELECT') recheck(); // 换选项会改检查项，重算
+      recheck(opt); // 字段改了，重算这张卡的检查项
     }
   });
 
+  // 文本框/描述只是本地存值，停下 700ms 再重算那张卡（别每敲一个字都请求）
   $('#panel').addEventListener('input', (event) => {
-    const control = event.target.closest('textarea[data-opt]');
+    const control = event.target.closest('textarea[data-opt], input[data-opt]:not([type=checkbox])');
     if (!control) return;
     const { opt, key } = control.dataset;
     state.sel.options[opt] = state.sel.options[opt] || {};
     state.sel.options[opt][key] = control.value;
+    clearTimeout(state.optTimer);
+    state.optTimer = setTimeout(() => recheck(opt), 700);
   });
 
   // 记住哪些日志面板是展开的，重渲染后保持
@@ -1551,6 +1683,23 @@ function bindEvents() {
       event.stopPropagation();
       applySettings({ removeRoot: del.dataset.del })
         .then(() => openRootModal())
+        .catch((err) => toast(err.message, true));
+      return;
+    }
+    const nav = event.target.closest('[data-nav]');
+    if (nav) {
+      addRootFlow(nav.dataset.nav);
+      return;
+    }
+    const pickDir = event.target.closest('[data-pick-dir]');
+    if (pickDir) {
+      const dir = pickDir.dataset.pickDir;
+      if (!dir) return;
+      applySettings({ addRoot: dir })
+        .then(() => {
+          toast(`已加入 ${dir}`);
+          openRootModal();
+        })
         .catch((err) => toast(err.message, true));
       return;
     }

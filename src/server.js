@@ -5,7 +5,7 @@ import { PUBLIC_DIR } from './lib/paths.js';
 import { sendJson, readJsonBody, sendText, str } from './lib/http.js';
 import { getState } from './api/state.js';
 import { patchSettings } from './api/settings.js';
-import { pickFolder } from './api/dialog.js';
+import { browseDirs } from './api/browse.js';
 import { inspectProject } from './api/inspect.js';
 import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents } from './api/run.js';
 import { listHistory } from './api/history.js';
@@ -63,8 +63,8 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/settings' && method === 'POST') {
     return sendJson(res, 200, await patchSettings(await readJsonBody(req)));
   }
-  if (pathname === '/api/dialog/folder' && method === 'POST') {
-    return sendJson(res, 200, await pickFolder());
+  if (pathname === '/api/fs/browse' && method === 'GET') {
+    return sendJson(res, 200, browseDirs(url.searchParams.get('path') || ''));
   }
   if (pathname === '/api/inspect' && method === 'POST') {
     const body = await readJsonBody(req);
