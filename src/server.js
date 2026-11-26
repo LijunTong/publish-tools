@@ -1,0 +1,126 @@
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { PUBLIC_DIR } from './lib/paths.js';
+import { sendJson, readJsonBody, sendText, str } from './lib/http.js';
+import { getState } from './api/state.js';
+import { patchSettings } from './api/settings.js';
+import { pickFolder } from './api/dialog.js';
+import { inspectProject } from './api/inspect.js';
+import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents } from './api/run.js';
+import { listHistory } from './api/history.js';
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+};
+
+export function createApp() {
+  return async function handler(req, res) {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      sendText(res, 400, 'bad request');
+      return;
+    }
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        await handleApi(req, res, url);
+        return;
+      }
+      await serveStatic(req, res, url);
+    } catch (err) {
+      const message = err?.message || String(err);
+      if (res.headersSent) {
+        try {
+          res.end();
+        } catch {
+          /* ignore */
+        }
+      } else {
+        sendJson(res, 500, { error: message });
+      }
+    }
+  };
+}
+
+async function handleApi(req, res, url) {
+  const method = (req.method || 'GET').toUpperCase();
+  const pathname = url.pathname;
+
+  if (pathname === '/api/state' && method === 'GET') {
+    return sendJson(res, 200, await getState());
+  }
+  if (pathname === '/api/settings' && method === 'POST') {
+    return sendJson(res, 200, await patchSettings(await readJsonBody(req)));
+  }
+  if (pathname === '/api/dialog/folder' && method === 'POST') {
+    return sendJson(res, 200, await pickFolder());
+  }
+  if (pathname === '/api/inspect' && method === 'POST') {
+    const body = await readJsonBody(req);
+    return sendJson(res, 200, await inspectProject({ dir: str(body.dir, 1024) }));
+  }
+  if (pathname === '/api/history' && method === 'GET') {
+    return sendJson(res, 200, await listHistory());
+  }
+  if (pathname === '/api/run' && method === 'POST') {
+    const body = await readJsonBody(req);
+    return sendJson(res, 200, await startRun(body));
+  }
+
+  const runMatch = /^\/api\/run\/([A-Za-z0-9_-]{4,64})(\/[a-z]+)?$/.exec(pathname);
+  if (runMatch) {
+    const runId = runMatch[1];
+    const action = runMatch[2] || '';
+    if (action === '' && method === 'GET') {
+      return sendJson(res, 200, await getRunSnapshot(runId));
+    }
+    if (action === '/events' && method === 'GET') {
+      return attachEvents(runId, req, res);
+    }
+    if (action === '/cancel' && method === 'POST') {
+      return sendJson(res, 200, await cancelRun(runId));
+    }
+    if (action === '/resume' && method === 'POST') {
+      return sendJson(res, 200, await resumeRun(runId));
+    }
+  }
+
+  sendJson(res, 404, { error: `未知接口 ${method} ${pathname}` });
+}
+
+async function serveStatic(req, res, url) {
+  let rel = decodeURIComponent(url.pathname);
+  if (rel === '/' || rel === '') rel = '/index.html';
+  const target = path.resolve(PUBLIC_DIR, '.' + rel);
+  if (!target.startsWith(PUBLIC_DIR)) {
+    sendText(res, 403, 'forbidden');
+    return;
+  }
+  let data;
+  try {
+    data = await readFile(target);
+  } catch {
+    sendText(res, 404, 'not found');
+    return;
+  }
+  const type = MIME[path.extname(target).toLowerCase()] || 'application/octet-stream';
+  res.writeHead(200, {
+    'content-type': type,
+    'content-length': data.length,
+    'cache-control': 'no-cache',
+  });
+  if (req.method === 'HEAD') res.end();
+  else res.end(data);
+}
+
+export { createServer };

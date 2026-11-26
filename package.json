@@ -1,0 +1,14 @@
+{
+  "name": "publish-tools",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "统一的本地发布平台：选项目、自动检查、一键发布到插件市场 / npm / GitHub Release。",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node bin/serve.mjs",
+    "test": "node --test test/"
+  }
+}

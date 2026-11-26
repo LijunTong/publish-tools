@@ -1,0 +1,107 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { targets, detectAll, resolveFields, resolveSteps } from '../src/targets/index.js';
+import { buildContext } from '../src/lib/context.js';
+
+async function makeProject(pkg) {
+  const dir = await mkdtemp(path.join(tmpdir(), 'publish-tools-target-'));
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify(pkg, null, 2), 'utf8');
+  return dir;
+}
+
+test('每个适配器都实现了契约里的字段', () => {
+  assert.ok(targets.length >= 3, '至少注册 3 个平台');
+  const ids = new Set();
+  for (const target of targets) {
+    assert.equal(typeof target.id, 'string');
+    assert.ok(target.id, 'id 不能为空');
+    assert.ok(!ids.has(target.id), `id 重复：${target.id}`);
+    ids.add(target.id);
+    assert.equal(typeof target.title, 'string');
+    assert.equal(typeof target.blurb, 'string');
+    assert.equal(typeof target.detect, 'function');
+    assert.equal(typeof target.fields, 'function');
+    assert.equal(typeof target.inspect, 'function');
+    assert.equal(typeof target.steps, 'function');
+  }
+});
+
+test('字段声明完整：key/label/type 齐全，select 有 options，text 默认是字符串', async () => {
+  const dir = await makeProject({
+    name: 'demo-plugin',
+    version: '1.2.3',
+    description: 'List things in the DSH sidebar.',
+    keywords: ['dsh-plugin', 'git'],
+  });
+  try {
+    const ctx = await buildContext(dir);
+    for (const target of targets) {
+      const fields = await resolveFields(target, ctx);
+      const keys = new Set();
+      for (const field of fields) {
+        assert.equal(typeof field.key, 'string', `${target.id} 字段缺 key`);
+        assert.ok(!keys.has(field.key), `${target.id} 字段 key 重复：${field.key}`);
+        keys.add(field.key);
+        assert.equal(typeof field.label, 'string', `${target.id}/${field.key} 缺 label`);
+        assert.ok(
+          ['select', 'text', 'textarea', 'url', 'switch'].includes(field.type),
+          `${target.id}/${field.key} type 不认识：${field.type}`,
+        );
+        if (field.type === 'select') {
+          assert.ok(Array.isArray(field.options) && field.options.length, `${target.id}/${field.key} 缺 options`);
+          for (const option of field.options) {
+            assert.equal(typeof option.value, 'string');
+            assert.equal(typeof option.label, 'string');
+          }
+          assert.ok(
+            field.options.some((option) => option.value === field.default),
+            `${target.id}/${field.key} 的默认值 ${field.default} 不在 options 里`,
+          );
+        }
+        if (field.type === 'text' || field.type === 'url' || field.type === 'textarea') {
+          assert.equal(typeof field.default, 'string', `${target.id}/${field.key} 默认值应为字符串`);
+        }
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('步骤 key 全局唯一且带标题', async () => {
+  const dir = await makeProject({ name: 'demo-plugin', version: '1.0.0', description: 'Demo plugin.' });
+  try {
+    const ctx = await buildContext(dir);
+    const keys = new Set();
+    for (const target of targets) {
+      const steps = await resolveSteps(target, ctx, {});
+      assert.ok(steps.length >= 2, `${target.id} 至少要有 preflight + 动手两步`);
+      for (const step of steps) {
+        assert.equal(typeof step.key, 'string');
+        assert.equal(typeof step.title, 'string');
+        assert.equal(typeof step.run, 'function', `${target.id}/${step.key} 缺 run`);
+        assert.ok(!keys.has(step.key), `步骤 key 重复：${step.key}`);
+        keys.add(step.key);
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('detectAll 对没有 dsh.bundle.patch 的项目不会挑中市场', async () => {
+  const dir = await makeProject({ name: 'plain-app', version: '1.0.0', description: 'Plain app.' });
+  try {
+    const ctx = await buildContext(dir);
+    const result = detectAll(ctx);
+    const market = result.find((item) => item.id === 'market');
+    const npm = result.find((item) => item.id === 'npm');
+    assert.equal(market.ok, false);
+    assert.equal(npm.ok, true, '有 package.json 就能发 npm');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

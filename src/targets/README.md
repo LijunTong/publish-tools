@@ -1,0 +1,91 @@
+# 发布目标适配器
+
+平台本身不认识任何具体平台。每个发布目标是一个模块，实现下面五个成员，
+然后在 `src/targets/index.js` 的 `targets` 数组里加一行 —— 界面、执行器、历史、
+存档、SSE 全部不用改。
+
+## 契约
+
+```js
+export default {
+  id: 'pypi',                       // 唯一、稳定；进存档与历史
+  title: '发布到 PyPI',
+  blurb: '一句话说明这个目标做什么',
+  requires: ['pypi-token'],         // 依赖的凭据；缺失时卡片置灰
+
+  detect(ctx),                      // → { ok, reason?, partial? }
+  fields(ctx),                      // → Field[]  （可以是 async）
+  inspect(ctx, options),            // → { items, ready }（async）
+  steps(ctx, options),              // → Step[]（可以是 async）
+}
+```
+
+`ctx`（由平台构建，只读，但有两点例外见下）：
+
+| 字段 | 说明 |
+| --- | --- |
+| `ctx.dir` | 项目绝对路径 |
+| `ctx.name` | `productName` 或 `name` |
+| `ctx.pkg` | 解析后的 `package.json`（**bump 之后平台会重写它**） |
+| `ctx.git` | `{ isRepo, github: {owner,repo,slug}, branch, defaultBranch, dirty, dirtyCount, upstream, ahead, behind, lastTag, topLevel, isRepoSelf }`；列表页做轻量探测时可能是 `null` |
+| `ctx.iconFile` | 自动找到的图标相对路径，没有则 `''` |
+| `ctx.env` | `{ node, platform }` |
+
+**`detect` 必须容忍 `ctx.git === null`**：列表页只为徽标做零 I/O 的探测。
+这种情况返回 `{ ok: true, partial: true }`。
+
+## Field
+
+```js
+{ key, label, type, default, options?, hint?, optional?, required? }
+```
+
+`type` 只允许 `select | text | textarea | switch | url`。前端的控件渲染完全由这张表
+驱动，所以**默认值必须在适配器里算好**——这是"能默认就默认"的落点。
+
+`select` 的 `options` 是 `[{ value, label }]`。
+
+## Step
+
+```js
+{
+  key: 'preflight',              // 稳定标识，续跑靠它
+  title: '发布前检查',
+  async run(ctx, api) {
+    // 抛错 = 这一步失败，后续不执行
+    // return { skipped: '原因' } = 记为跳过
+  },
+}
+```
+
+`api`：
+
+| 成员 | 说明 |
+| --- | --- |
+| `api.log(text, level?)` | 写一行日志（`level`: `info` / `out` / `warn` / `error`） |
+| `api.progress(percent, text)` | 更新这一步的进度 |
+| `api.link(url, label)` | 记一条结果链接，完成后展示 |
+| `api.exec(cmd, args, opts?)` | 跑子进程，输出实时进日志；返回 `{ code, stdout, stderr }` |
+| `api.token(provider)` | 取凭据（自动发现，不落盘） |
+| `api.options` | 本目标已合并默认值的选项 |
+
+`run` 里可以用 `ctx` 在步骤之间传递中间产物（例：市场适配器把 YAML 放进
+`ctx.marketEntry` 给下一步用）。
+
+## 新增一个平台的 6 步
+
+1. 复制 `src/targets/npm.js` 作为骨架。
+2. 改 `id / title / blurb / requires`。
+3. 写 `detect`：什么项目能用这个目标（不满足就 `reason` 说清为什么）。
+4. 写 `fields`：把能算的默认值都算出来。
+5. 写 `inspect`：返回 `block` / `warn` / `ok` 三类条目，`ready` 是"没有 block"。
+6. 写 `steps`，然后在 `src/targets/index.js` 里 import + 加进数组；需要新凭据时在
+   `src/lib/credentials.js` 加一个 provider。
+
+`test/targets.test.mjs` 会检查每个注册目标的契约完整性，漏了会直接报错。
+
+## 需要证书/凭据的平台
+
+在 `src/lib/credentials.js` 加一个 `xxxCredentials()`，做成"自动发现优先、缺失时给
+获取指引"的形状（参考 `githubCredentials`），然后在 `requires` 里写上 provider 名。
+界面上不要出现输入框，除非确实没有自动发现的办法（这种情况把输入框折叠起来）。

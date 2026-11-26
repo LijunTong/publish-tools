@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+// 测试数据写到临时目录，别碰真实 .data
+const dataDir = await mkdtemp(path.join(tmpdir(), 'publish-tools-data-'));
+process.env.PUBLISH_TOOLS_DATA = dataDir;
+
+const { targets } = await import('../src/targets/index.js');
+const runner = await import('../src/lib/runner.js');
+
+// 一个只在测试里用的适配器：两条步骤，第二条可以按需失败
+const fake = {
+  id: 'fake',
+  title: '测试目标',
+  blurb: '只在自动化测试里出现',
+  detect: () => ({ ok: true }),
+  fields: () => [
+    { key: 'mode', label: '模式', type: 'select', default: 'a', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] },
+  ],
+  inspect: async () => ({ items: [], ready: true, blocked: false }),
+  steps: () => [
+    {
+      key: 'fake/one',
+      title: '第一步',
+      run: async (ctx, api) => {
+        api.log('第一步开始');
+        ctx.fakeState = { fromFirstStep: true };
+        api.progress(50, '一半');
+      },
+    },
+    {
+      key: 'fake/two',
+      title: '第二步',
+      run: async (ctx, api) => {
+        if (ctx.fakeState?.fail) throw new Error('第二步故意失败');
+        api.log(`第一步留下了：${JSON.stringify(ctx.fakeState || null)}`);
+        api.link('https://example.com/x', '示例链接');
+      },
+    },
+  ],
+};
+targets.push(fake);
+
+async function makeProject() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'publish-tools-proj-'));
+  await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: 'fake-app', version: '0.0.1', description: 'Fake.' }), 'utf8');
+  return dir;
+}
+
+async function waitEnd(id, timeoutMs = 20000) {
+  const started = Date.now();
+  for (;;) {
+    const run = await runner.getRunSnapshot(id);
+    if (run && run.status !== 'running' && run.status !== 'pending') return run;
+    if (Date.now() - started > timeoutMs) throw new Error('等待运行结束超时');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+}
+
+test('跑通一次运行：步骤完成、日志、链接、存档与历史都写上', async () => {
+  const dir = await makeProject();
+  try {
+    const created = await runner.createRun({ dir, version: '0.0.1', bump: 'none', targets: ['fake'], options: {} });
+    const run = await waitEnd(created.id);
+
+    assert.equal(run.status, 'done');
+    assert.equal(run.steps.length, 2);
+    assert.deepEqual(run.steps.map((s) => s.status), ['done', 'done']);
+    assert.ok(run.steps[0].logs.some((line) => line.text.includes('第一步开始')));
+    assert.ok(run.steps[1].logs.some((line) => line.text.includes('fromFirstStep')), '前一步塞进 ctx 的数据要能传下去');
+    assert.equal(run.links.length, 1);
+    assert.equal(run.percent, 100);
+
+    const saved = JSON.parse(await readFile(path.join(dataDir, 'runs', `${run.id}.json`), 'utf8'));
+    assert.equal(saved.status, 'done');
+    const history = JSON.parse(await readFile(path.join(dataDir, 'history.json'), 'utf8'));
+    assert.ok(history.some((item) => item.id === run.id), '成功运行要进历史');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('步骤失败：状态 failed、错误外露，续跑后能跑到 done', async () => {
+  const dir = await makeProject();
+  try {
+    const created = await runner.createRun({ dir, version: '0.0.1', bump: 'none', targets: ['fake'], options: {} });
+    const run0 = await runner.getRunSnapshot(created.id);
+    assert.ok(run0);
+
+    // 换成一条「第二步必失败」的步骤表，验证失败路径
+    fake.steps = () => [
+      { key: 'fake/one', title: '第一步', run: async (ctx, api) => { api.log('开跑'); } },
+      { key: 'fake/two', title: '第二步', run: async () => { throw new Error('故意失败'); } },
+    ];
+    const created2 = await runner.createRun({ dir, version: '0.0.1', bump: 'none', targets: ['fake'], options: {} });
+    const run = await waitEnd(created2.id);
+    assert.equal(run.status, 'failed');
+    assert.match(run.error, /故意失败/);
+    assert.equal(run.steps[0].status, 'done');
+    assert.equal(run.steps[1].status, 'failed');
+    assert.match(run.steps[1].error, /故意失败/);
+
+    // 修好之后从断点继续：只补没完成的那一步
+    fake.steps = () => [
+      { key: 'fake/one', title: '第一步', run: async () => { throw new Error('不应该再跑第一步'); } },
+      { key: 'fake/two', title: '第二步', run: async (ctx, api) => { api.log('修好了'); } },
+    ];
+    const resumed = await runner.resumeRun(run.id);
+    assert.equal(resumed.ok, true);
+    const after = await waitEnd(run.id);
+    assert.equal(after.status, 'done');
+    assert.deepEqual(after.steps.map((s) => s.status), ['done', 'done']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('未知目标与空目标直接报错', async () => {
+  const dir = await makeProject();
+  try {
+    await assert.rejects(() => runner.createRun({ dir, targets: ['nope'] }), /未知的发布目标/);
+    await assert.rejects(() => runner.createRun({ dir, targets: [] }), /至少选一个发布目标/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
