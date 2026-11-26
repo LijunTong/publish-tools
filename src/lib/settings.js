@@ -8,6 +8,8 @@ const DEFAULTS = {
   activeRoot: '',
   depth: 1,
   recent: [],
+  // 语言档案的改动：overrides 覆盖内置预设，custom 是自定义语言，disabled 是关掉的
+  languages: { overrides: {}, custom: [], disabled: [] },
 };
 
 export function normalizeRoot(input) {
@@ -39,11 +41,20 @@ export function dedupeRoots(roots) {
   return out;
 }
 
+function normalizeLanguages(input) {
+  const value = input && typeof input === 'object' ? input : {};
+  const overrides = value.overrides && typeof value.overrides === 'object' ? value.overrides : {};
+  const custom = Array.isArray(value.custom) ? value.custom.filter((item) => item && typeof item === 'object' && item.id) : [];
+  const disabled = Array.isArray(value.disabled) ? [...new Set(value.disabled.map(String).filter(Boolean))] : [];
+  return { overrides, custom, disabled };
+}
+
 function normalize(settings) {
   const merged = { ...DEFAULTS, ...(settings || {}) };
   merged.roots = dedupeRoots(merged.roots);
   merged.depth = clampDepth(merged.depth);
   merged.recent = Array.isArray(merged.recent) ? merged.recent.filter(Boolean).slice(0, 8) : [];
+  merged.languages = normalizeLanguages(merged.languages);
   if (!merged.roots.some((r) => rootKey(r) === rootKey(merged.activeRoot || ''))) {
     merged.activeRoot = merged.roots[0] || '';
   }
@@ -105,11 +116,16 @@ export async function applySettingsPatch(body = {}) {
     if (roots.some((r) => rootKey(r) === rootKey(wanted))) activeRoot = wanted;
   }
 
+  // 语言档案：整体替换（overrides / custom / disabled 都是白名单字段）
+  const languages =
+    body.languages === undefined ? current.languages : normalizeLanguages(body.languages);
+
   const next = {
     roots,
     activeRoot,
     depth: body.depth === undefined ? current.depth : clampDepth(body.depth),
     recent: Array.isArray(body.recent) ? body.recent : current.recent,
+    languages,
   };
   return writeSettings(next);
 }

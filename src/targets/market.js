@@ -156,7 +156,8 @@ const target = {
   requires: ['github'],
 
   detect(ctx) {
-    const patch = ctx.pkg?.dsh?.bundle?.patch;
+    if (!ctx.pkg) return { ok: false, reason: '不是 Node 项目（没有 package.json），插件市场只收 Node 插件' };
+    const patch = ctx.pkg.dsh?.bundle?.patch;
     if (typeof patch !== 'string' || patch === '') {
       return { ok: false, reason: 'package.json 没有 dsh.bundle.patch，不是 DSH 插件' };
     }

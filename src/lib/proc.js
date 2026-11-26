@@ -37,6 +37,7 @@ export function runProcess({
   timeoutMs = 0,
   shell = false,
   stdinText,
+  verbatim = false,
 } = {}) {
   return new Promise((resolve) => {
     const started = Date.now();
@@ -69,6 +70,7 @@ export function runProcess({
           windowsHide: true,
           shell,
           detached: !isWin,
+          windowsVerbatimArguments: verbatim,
         });
       }
     } catch (err) {
@@ -178,4 +180,15 @@ export function humanDuration(ms) {
   if (m < 60) return `${m}m${String(s).padStart(2, '0')}s`;
   const h = Math.floor(m / 60);
   return `${h}h${String(m % 60).padStart(2, '0')}m`;
+}
+
+/**
+ * 执行一整行命令（可以带 && / 管道）。命令来自用户的「语言档案」，所以按 shell 语义跑：
+ * Windows 走 cmd.exe /d /s /c "…"，其它平台走 /bin/sh -lc。
+ */
+export function runCommandLine(line, opts = {}) {
+  const isWin = process.platform === 'win32';
+  const command = isWin ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
+  const args = isWin ? ['/d', '/s', '/c', `"${String(line)}"`] : ['-lc', String(line)];
+  return runProcess({ ...opts, command, args, verbatim: isWin });
 }

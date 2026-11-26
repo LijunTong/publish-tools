@@ -1,6 +1,8 @@
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { detectAll } from '../targets/index.js';
+import { readSettings } from './settings.js';
+import { mergeProfiles, detectLanguage, readProjectInfo } from './languages.js';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -31,45 +33,86 @@ export async function readPackageJson(dir) {
   return data;
 }
 
-function summarize(dir, pkg) {
-  const ctx = { dir, name: pkg.name || path.basename(dir), pkg, git: null };
-  const badges = detectAll(ctx);
-  return {
-    dir,
-    name: pkg.name || path.basename(dir),
-    displayName: pkg.productName || pkg.name || path.basename(dir),
-    version: typeof pkg.version === 'string' ? pkg.version : '',
-    description: typeof pkg.description === 'string' ? pkg.description : '',
-    private: pkg.private === true,
-    keywords: Array.isArray(pkg.keywords) ? pkg.keywords.filter((k) => typeof k === 'string') : [],
-    badges,
-    publishable: badges.some((b) => b.ok),
-  };
-}
-
-async function readEntry(dir) {
-  const file = path.join(dir, 'package.json');
-  const cachedEntry = cache.get(dir);
+async function readPkgSafe(dir) {
   try {
-    const { mtimeMs } = await statSafe(file);
-    if (cachedEntry && cachedEntry.mtimeMs === mtimeMs && Date.now() - cachedEntry.at < CACHE_TTL) {
-      return cachedEntry.entry;
-    }
-    const pkg = await readPackageJson(dir);
-    const entry = summarize(dir, pkg);
-    cache.set(dir, { mtimeMs, at: Date.now(), entry });
-    return entry;
+    return await readPackageJson(dir);
   } catch {
     return null;
   }
 }
 
+/** 语言档案的指纹：改了档案，扫描缓存就得失效 */
+export function languagesSignature(languages) {
+  try {
+    return JSON.stringify(languages || {});
+  } catch {
+    return '';
+  }
+}
+
+function summarize(dir, pkg, profile, info) {
+  const ctx = {
+    dir,
+    name: info.name || pkg?.name || path.basename(dir),
+    pkg,
+    git: null,
+    lang: profile ? { id: profile.id, title: profile.title, short: profile.short, color: profile.color } : null,
+  };
+  const badges = detectAll(ctx);
+  const name = info.name || pkg?.name || path.basename(dir);
+  return {
+    dir,
+    name,
+    displayName: (profile?.id === 'node' ? pkg?.productName : '') || name,
+    version: info.version || (pkg?.version ? String(pkg.version) : ''),
+    description: info.description || (typeof pkg?.description === 'string' ? pkg.description : ''),
+    private: pkg?.private === true,
+    keywords: Array.isArray(pkg?.keywords) ? pkg.keywords.filter((k) => typeof k === 'string') : [],
+    langId: profile?.id || '',
+    langTitle: profile?.title || '未识别',
+    langShort: profile?.short || '?',
+    langColor: profile?.color || '',
+    langFile: info.file ? path.relative(dir, info.file) || path.basename(info.file) : '',
+    badges,
+    publishable: badges.some((b) => b.ok),
+  };
+}
+
 async function statSafe(file) {
-  const { stat } = await import('node:fs/promises');
   try {
     return await stat(file);
   } catch {
-    return { mtimeMs: -1 };
+    return null;
+  }
+}
+
+async function readEntry(dir, profiles, signature, options = {}) {
+  try {
+    const hit = await detectLanguage(dir, profiles, options);
+    const profile = hit?.profile || null;
+    if (!profile) {
+      // 不是任何已知语言：只要是个 git 仓库也列出来（可以只发源码 Release）
+      const dotGit = await statSafe(path.join(dir, '.git'));
+      if (!dotGit) return null;
+    }
+
+    const stamp = await Promise.all(
+      ['.git', 'package.json'].map(async (name) => {
+        const info = await statSafe(path.join(dir, name));
+        return info ? info.mtimeMs : 0;
+      }),
+    );
+    const mtimeMs = `${stamp.join(':')}|${signature}`;
+    const cached = cache.get(dir);
+    if (cached && cached.mtimeMs === mtimeMs && Date.now() - cached.at < CACHE_TTL) return cached.entry;
+
+    const pkg = await readPkgSafe(dir);
+    const info = await readProjectInfo(dir, profile, {});
+    const entry = summarize(dir, pkg, profile, info);
+    cache.set(dir, { mtimeMs, at: Date.now(), entry });
+    return entry;
+  } catch {
+    return null;
   }
 }
 
@@ -103,7 +146,6 @@ async function collectDirs(root, depth) {
 export async function scanRoot(root, depth = 1) {
   const result = { path: root, name: path.basename(root) || root, ok: false, error: '', projects: [] };
   try {
-    const { stat } = await import('node:fs/promises');
     const info = await stat(root);
     if (!info.isDirectory()) {
       result.error = '不是一个目录';
@@ -115,20 +157,28 @@ export async function scanRoot(root, depth = 1) {
   }
 
   result.ok = true;
+  const settings = await readSettings();
+  const profiles = mergeProfiles(settings.languages);
+  const signature = languagesSignature(settings.languages);
+
   const dirs = await collectDirs(root, depth);
   const entries = [];
   const queue = dirs.slice();
   const workers = Array.from({ length: Math.min(8, queue.length) }, async () => {
     while (queue.length) {
       const dir = queue.shift();
-      const entry = await readEntry(dir);
+      // 扫描根目录自己只认浅规则，避免根下的深层 *.csproj 把根当成一个项目
+      const entry = await readEntry(dir, profiles, signature, { deep: dir !== root });
       if (entry) entries.push(entry);
     }
   });
   await Promise.all(workers);
   entries.sort((a, b) => {
     if (a.publishable !== b.publishable) return a.publishable ? -1 : 1;
-    return a.name.localeCompare(b.name, 'zh-Hans-CN');
+    // 不用 localeCompare：这台机器的 ICU 没有中文排序规则，结果反而更乱
+    const left = a.name.toLowerCase();
+    const right = b.name.toLowerCase();
+    return left < right ? -1 : left > right ? 1 : 0;
   });
   result.projects = entries;
   return result;

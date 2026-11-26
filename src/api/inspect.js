@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { buildContext } from '../lib/context.js';
+import { bumpVersionString } from '../lib/languages.js';
 import { targets, resolveFields, withDefaults } from '../targets/index.js';
 
 function safeDetect(target, ctx) {
@@ -12,17 +13,30 @@ function safeDetect(target, ctx) {
   }
 }
 
-/** 版本号建议：当前版本已打过 tag 就默认 patch，否则保持原版本 */
-function suggestBump(ctx) {
-  const version = String(ctx.pkg?.version || '');
-  if (!version) {
-    return { value: 'none', reason: 'package.json 里没有 version，先补上版本号' };
+/** 版本号选项：具体新版本号由服务端算，前端只负责显示 */
+function bumpInfo(ctx) {
+  const profile = ctx.lang?.profile;
+  const source = String(profile?.version?.source || 'none');
+  const current = String(ctx.version || ctx.info?.version || '');
+  const file = ctx.info?.file ? path.relative(ctx.dir, ctx.info.file) || path.basename(ctx.info.file) : '';
+  const editable = ['json', 'regex', 'git-tag'].includes(source);
+  const options = [{ level: 'none', value: current, label: '不改版本' }];
+  if (editable && current) {
+    const labels = { patch: '补丁', minor: '次版本', major: '主版本' };
+    for (const level of ['patch', 'minor', 'major']) {
+      const next = bumpVersionString(current, level);
+      if (next.ok) options.push({ level, value: next.version, label: `${labels[level]} ${next.version}` });
+    }
   }
-  const last = String(ctx.git?.lastTag || '').replace(/^[^\d]*/, '');
-  if (last && last === version) {
-    return { value: 'patch', reason: `${version} 已经发过，建议升一个补丁版本` };
-  }
-  return { value: 'none', reason: `当前版本 ${version} 还没发过，不用升` };
+  const lastTagVersion = String(ctx.git?.lastTag || '').replace(/^[^\d]*/, '');
+  const released = Boolean(current) && lastTagVersion === current;
+  const value = released && options.length > 1 ? 'patch' : 'none';
+  let reason = `当前版本 ${current || '(未知)'} 还没发过，不用升`;
+  if (!current) reason = '没读到版本号，先补上版本号或选「不改版本」';
+  else if (!editable) reason = source === 'git-tag' ? '这个项目的版本记在 git tag 上，不用改文件' : '这个项目的版本是固定的，不用改';
+  else if (released) reason = `${current} 已经发过，建议升一个补丁版本`;
+  else if (file) reason = `当前版本 ${current}（写在 ${file}），还没发过，不用升`;
+  return { value, reason, source, file, current, released, options };
 }
 
 async function inspectTarget(target, ctx, givenOptions) {
@@ -71,21 +85,22 @@ export async function inspectProject({ dir, options } = {}) {
   const target = String(dir || '').trim();
   if (!target) throw new Error('没有选择项目目录');
   if (!existsSync(target)) throw new Error(`目录不存在：${target}`);
-  if (!existsSync(path.join(target, 'package.json'))) throw new Error('这个目录里没有 package.json');
-
   const ctx = await buildContext(target);
   const cards = await Promise.all(targets.map((item) => inspectTarget(item, ctx, options || {})));
-  const bump = suggestBump(ctx);
+  const bump = bumpInfo(ctx);
 
   return {
     project: {
       dir: ctx.dir,
       name: ctx.name,
       pkgName: ctx.pkgName,
-      version: String(ctx.pkg?.version || ''),
-      description: String(ctx.pkg?.description || ''),
+      version: String(ctx.version || ''),
+      description: String(ctx.info?.description || ctx.pkg?.description || ''),
       private: ctx.pkg?.private === true,
       iconFile: ctx.iconFile || '',
+      language: ctx.lang ? { id: ctx.lang.id, title: ctx.lang.title, short: ctx.lang.short, color: ctx.lang.color } : null,
+      versionFile: ctx.info?.file ? path.relative(ctx.dir, ctx.info.file) || path.basename(ctx.info.file) : '',
+      versionSource: ctx.lang?.profile?.version?.source || 'none',
     },
     git: ctx.git
       ? {

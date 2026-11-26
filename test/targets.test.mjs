@@ -118,11 +118,11 @@ test('GitHub Release：没有打包配置也能发（只发源码，跳过打包
     assert.match(detect.reason, /不是一个 git 仓库/);
 
     const fields = await release.fields(ctx);
-    const content = fields.find((field) => field.key === 'content');
-    assert.deepEqual(content.options.map((option) => option.value), ['source']);
-    assert.equal(content.default, 'source');
+    const recipe = fields.find((field) => field.key === 'recipe');
+    assert.deepEqual(recipe.options.map((option) => option.value), ['source']);
+    assert.equal(recipe.default, 'source');
 
-    const steps = await release.steps(ctx, { content: 'source' });
+    const steps = await release.steps(ctx, { recipe: 'source' });
     const keys = steps.map((step) => step.key);
     assert.deepEqual(keys, [
       'github-release/preflight',
@@ -148,14 +148,14 @@ test('GitHub Release：有 electron-builder 配置时默认打安装包，也能
   try {
     const ctx = await buildContext(dir);
     const fields = await release.fields(ctx);
-    const content = fields.find((field) => field.key === 'content');
-    assert.deepEqual(content.options.map((option) => option.value), ['installer', 'source']);
-    assert.equal(content.default, 'installer');
+    const recipe = fields.find((field) => field.key === 'recipe');
+    assert.deepEqual(recipe.options.map((option) => option.value), ['source', 'electron']);
+    assert.equal(recipe.default, 'electron');
 
-    const packaged = (await release.steps(ctx, { content: 'installer' })).map((step) => step.key);
-    assert.ok(packaged.includes('github-release/package'), '安装包模式要打包');
-    const sourceOnly = (await release.steps(ctx, { content: 'source' })).map((step) => step.key);
-    assert.ok(!sourceOnly.includes('github-release/package'), '源码模式不打包');
+    const packaged = (await release.steps(ctx, { recipe: 'electron' })).map((step) => step.key);
+    assert.ok(packaged.includes('github-release/cmd-1'), '打包方式要拆成命令步骤');
+    const sourceOnly = (await release.steps(ctx, { recipe: 'source' })).map((step) => step.key);
+    assert.ok(!sourceOnly.includes('github-release/cmd-1'), '源码模式不打包');
     assert.equal(sourceOnly.length, packaged.length - 3);
   } finally {
     await rm(dir, { recursive: true, force: true });

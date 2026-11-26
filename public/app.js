@@ -16,6 +16,8 @@ const state = {
   pollTimer: null,
   openLogs: new Set(),
   esErrors: 0,
+  langs: null,
+  langDraft: null,
 };
 
 const ICONS = {
@@ -147,6 +149,7 @@ async function boot() {
   }
   $('#boot').hidden = true;
   buildRecentSlot();
+  loadLanguages().catch(() => {});
   renderTopbar();
   renderProjects();
   renderRecent();
@@ -154,6 +157,22 @@ async function boot() {
   // 地址栏带 #run/<id> 时直接回到那次发布（刷新页面不丢视图）
   const hashId = runIdFromHash();
   if (hashId && (await openRunById(hashId))) return;
+
+  // 地址栏带 ?lang=1 打开语言档案，?lang=<id> 直接编辑那个档案
+  const langParam = new URLSearchParams(location.search).get('lang');
+  if (langParam) {
+    try {
+      const data = await loadLanguages();
+      if (langParam === '1') renderLangList(data);
+      else {
+        const item = (data.items || []).find((entry) => entry.id === langParam);
+        if (item) openLanguageEditor(item.profile, { isNew: false, builtin: item.builtin });
+        else renderLangList(data);
+      }
+    } catch (err) {
+      toast(err.message, true);
+    }
+  }
 
   // 地址栏带 ?dir=<项目目录> 时直接选中它（可以收藏成「发布这个项目」的快捷方式）
   const wanted = new URLSearchParams(location.search).get('dir');
@@ -196,6 +215,14 @@ function renderTopbar() {
   dot.className = `dot ${okCount === 2 ? 'ok' : 'bad'}`;
   $('#creds-label').textContent =
     okCount === 2 ? `GitHub · npm 就绪` : gh.ok ? 'npm 未登录' : npm.ok ? 'GitHub 未登录' : '凭据待配置';
+  renderLangLabel();
+}
+
+function renderLangLabel() {
+  const label = $('#lang-label');
+  if (!label) return;
+  const count = state.langs?.items?.length;
+  label.textContent = count ? `${count} 种语言` : '语言';
 }
 
 /* --------------------------------- 项目列表 -------------------------------- */
@@ -238,7 +265,7 @@ function renderProjects() {
     list.innerHTML = `<div class="empty" style="min-height:200px">
       <div class="empty-icon">${ICONS.folder}</div>
       <h2>${keyword ? '没有匹配的项目' : '这个目录下没有项目'}</h2>
-      <p>${keyword ? '换个关键词试试' : '项目需要带 package.json；可以在右上角换扫描目录或加深扫描深度'}</p>
+      <p>${keyword ? '换个关键词试试' : '项目要能命中某种语言规则（比如 package.json / *.csproj / pom.xml）；也可以在右上角「语言」里加规则'}</p>
     </div>`;
     return;
   }
@@ -252,6 +279,7 @@ function renderProjects() {
         <span class="project-text">
           <span class="project-name">${esc(item.displayName || item.name)}</span>
           <span class="project-meta">
+            ${item.langShort ? `<span class="lang-pill" style="border-color:${esc(item.langColor || '#475569')}66;color:${esc(item.langColor || '#94a3b8')}">${esc(item.langShort)}</span>` : '<span class="lang-pill none">无档案</span>'}
             <span class="project-ver">v${esc(item.version || '0.0.0')}</span>
             ${item.private ? '<span>私有</span>' : ''}
           </span>
@@ -322,15 +350,28 @@ function renderPanel() {
   const git = info.git || {};
   const selectedTargets = info.targets.filter((t) => state.sel.targets.has(t.id));
   const bump = state.sel.bump;
-  const targetVersion = bump !== 'none' ? nextVersion(project.version, bump) : project.version;
+  const targetVersion =
+    bump === 'none'
+      ? project.version
+      : info.bump?.options?.find((opt) => opt.level === bump)?.value || nextVersion(project.version, bump);
 
   const headHtml = `
     <div class="panel-head">
       <div style="min-width:0">
         <div class="panel-title">
           <h1>${esc(project.name)}</h1>
-          <span class="meta-chip"><code>v${esc(project.version || '—')}</code></span>
+          ${
+            project.version
+              ? `<span class="meta-chip"><code>v${esc(project.version)}</code></span>`
+              : '<span class="meta-chip warn">没有版本号</span>'
+          }
           ${project.private ? '<span class="meta-chip warn">private</span>' : ''}
+          ${
+            project.language
+              ? `<span class="meta-chip lang" style="border-color:${esc(project.language.color)}66;color:${esc(project.language.color)}">${esc(project.language.title)}</span>`
+              : '<span class="meta-chip warn">没有语言档案</span>'
+          }
+          ${project.versionFile ? `<span class="meta-chip">版本写在 <code>${esc(project.versionFile)}</code></span>` : ''}
         </div>
         ${project.description ? `<p class="panel-desc">${esc(project.description)}</p>` : ''}
         <div class="meta-row">
@@ -344,12 +385,16 @@ function renderPanel() {
       <button class="btn btn-ghost btn-sm" data-act="reinspect">重新检测</button>
     </div>`;
 
-  const bumpOptions = [
-    { value: 'none', label: '不改版本', sub: project.version || '—' },
-    { value: 'patch', label: '补丁', sub: nextVersion(project.version, 'patch') },
-    { value: 'minor', label: '次版本', sub: nextVersion(project.version, 'minor') },
-    { value: 'major', label: '主版本', sub: nextVersion(project.version, 'major') },
-  ];
+  // 哪些级别可选、升完是多少，由服务端按语言档案算（.NET 四段版本也在服务端处理）
+  const LEVEL_LABEL = { none: '不改版本', patch: '补丁', minor: '次版本', major: '主版本' };
+  const serverBump = Array.isArray(info.bump?.options) ? info.bump.options : [];
+  const bumpOptions = serverBump.length
+    ? serverBump.map((opt) => ({
+        value: opt.level,
+        label: LEVEL_LABEL[opt.level] || opt.level,
+        sub: opt.value || '',
+      }))
+    : [{ value: 'none', label: '不改版本', sub: project.version || '' }];
 
   const bumpHtml = `
     <div class="section-label">版本号</div>
@@ -366,7 +411,9 @@ function renderPanel() {
     <div class="bump-hint">${
       bump === 'none'
         ? `${esc(info.bump?.reason || '')}`
-        : `发布会把 package.json 改成 <code style="color:#86efac">${esc(targetVersion)}</code> 并自动提交一次`
+        : info.bump?.source === 'git-tag'
+          ? `发布会打一个 <code style="color:#86efac">${esc(targetVersion)}</code> 的 tag`
+          : `发布会把 <code>${esc(info.bump?.file || '版本文件')}</code> 改成 <code style="color:#86efac">${esc(targetVersion)}</code> 并自动提交一次`
     }</div>`;
 
   const cardsHtml = info.targets.map((card) => targetCard(card)).join('');
@@ -967,6 +1014,414 @@ async function applySettings(patch) {
   }
 }
 
+/* -------------------------------- 语言档案 -------------------------------- */
+function asLines(value) {
+  if (Array.isArray(value)) return value.join('\n');
+  return value ? String(value) : '';
+}
+
+function linesOf(value) {
+  return String(value || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+function clone(value) {
+  return JSON.parse(JSON.stringify(value ?? {}));
+}
+
+async function loadLanguages() {
+  state.langs = await api('/api/languages');
+  renderLangLabel();
+  return state.langs;
+}
+
+const VERSION_SOURCES = [
+  { value: 'json', label: 'JSON 文件里的字段（如 package.json）' },
+  { value: 'regex', label: '文本文件里的正则（如 csproj / pom.xml）' },
+  { value: 'git-tag', label: 'git tag 就是版本号' },
+  { value: 'fixed', label: '固定值（不用改版本）' },
+  { value: 'none', label: '不处理版本' },
+];
+
+async function openLanguagesModal() {
+  let data;
+  try {
+    data = await loadLanguages();
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  renderLangList(data);
+}
+
+function renderLangList(data) {
+  const modal = $('#modal');
+  const items = data.items || [];
+  const rows = items
+    .map((item) => {
+      const tag = item.builtin
+        ? item.overridden
+          ? '<span class="tag tag-warn">改过</span>'
+          : '<span class="tag">内置</span>'
+        : '<span class="tag tag-new">自定义</span>';
+      const rules = (item.detect || []).slice(0, 3).join(' · ') || '没有识别规则';
+      return `<div class="lang-row${item.enabled ? '' : ' off'}">
+        <span class="lang-dot" style="background:${esc(item.color || '#94a3b8')}"></span>
+        <div class="lang-main">
+          <div class="lang-title">${esc(item.title)} <span class="lang-short">${esc(item.short || '')}</span>${tag}</div>
+          <div class="lang-sub">${esc(rules)} · ${item.recipes.length} 种打包方式</div>
+        </div>
+        <button class="btn btn-ghost btn-sm" data-lang-edit="${esc(item.id)}">编辑</button>
+        <label class="switch" title="启用 / 停用这个档案"><input type="checkbox" data-lang-toggle="${esc(item.id)}" ${item.enabled ? 'checked' : ''}><span></span></label>
+      </div>`;
+    })
+    .join('');
+
+  modal.innerHTML = `<div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title">语言档案</div>
+        <div class="modal-sub">决定「怎么认出项目、版本写在哪、怎么打包」，全都可以改</div>
+      </div>
+      <button class="back-btn" data-close="1" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="lang-list">${rows || '<div class="empty" style="min-height:120px"><p>还没有语言档案</p></div>'}</div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost btn-sm" data-lang-new="1">＋ 新建语言</button>
+      <button class="btn btn-primary btn-sm" data-close="1">完成</button>
+    </div>
+  </div>`;
+  modal.hidden = false;
+}
+
+function openLanguageEditor(profile, meta = {}) {
+  state.langDraft = { profile: clone(profile), meta, color: profile?.color || '#4ade80' };
+  renderLanguageEditor();
+}
+
+function editorProfile() {
+  return state.langDraft?.profile || {};
+}
+
+function recipeBlock(recipe, index) {
+  const commands = asLines((recipe.commands || []).map((entry) => (typeof entry === 'string' ? entry : entry.run)));
+  const artifacts = asLines(recipe.artifacts || []);
+  const archive = recipe.archive || {};
+  return `<div class="recipe-card" data-recipe="${index}">
+    <div class="recipe-head">
+      <input class="control" data-r-label="${index}" value="${esc(recipe.label || '')}" placeholder="打包方式名称，例如 便携版 zip" />
+      <button class="mini-del" data-r-del="${index}" title="删掉这个打包方式">×</button>
+    </div>
+    <div class="field">
+      <div class="field-label">构建 / 打包命令 <span class="field-hint">一行一条，按顺序跑；可用 {version} {out} {dir} {name} {project}</span></div>
+      <textarea class="control" rows="3" data-r-cmds="${index}" placeholder="dotnet publish &quot;{project}&quot; -c Release -o &quot;{out}&quot;">${esc(commands)}</textarea>
+    </div>
+    <div class="field">
+      <div class="field-label">产物 glob <span class="field-hint">相对项目目录，一条一行；! 开头表示排除</span></div>
+      <textarea class="control" rows="2" data-r-artifacts="${index}" placeholder="dist/**/*.exe">${esc(artifacts)}</textarea>
+    </div>
+    <div class="two-col">
+      <div class="field">
+        <div class="field-label">顺便打个 zip <span class="field-hint">留空就不打</span></div>
+        <input class="control" data-r-zip="${index}" value="${esc(archive.name || '')}" placeholder="{name}-{version}.zip" />
+      </div>
+      <div class="field">
+        <div class="field-label">压缩哪个目录</div>
+        <input class="control" data-r-zipdir="${index}" value="${esc(archive.dir || '')}" placeholder="{out}" />
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderLanguageEditor() {
+  const modal = $('#modal');
+  const draft = state.langDraft;
+  const p = editorProfile();
+  const v = p.version || {};
+  const source = v.source || 'regex';
+  const meta = draft.meta || {};
+  const title = meta.isNew ? '新建语言档案' : `编辑「${p.title || p.id}」`;
+  const projects = state.boot?.projects || [];
+  const tryOptions = projects
+    .map((item) => `<option value="${esc(item.dir)}" ${samePath(item.dir, state.selected) ? 'selected' : ''}>${esc(item.displayName || item.name)}</option>`)
+    .join('');
+  const copyOptions = (state.langs?.items || [])
+    .map((item) => `<option value="${esc(item.id)}">${esc(item.title)}</option>`)
+    .join('');
+  const colors = (state.langs?.colors || ['#4ade80']).map(
+    (color) =>
+      `<button class="swatch${color === draft.color ? ' on' : ''}" data-pick-color="${esc(color)}" style="background:${esc(color)}" title="${esc(color)}"></button>`,
+  ).join('');
+
+  modal.innerHTML = `<div class="modal-card wide">
+    <div class="modal-head">
+      <div>
+        <div class="modal-title">${esc(title)}</div>
+        <div class="modal-sub">改完保存，回到项目页就会按新规则检测</div>
+      </div>
+      <button class="back-btn" data-lang-back="1" title="返回列表">×</button>
+    </div>
+    <div class="modal-body">
+      ${
+        meta.isNew
+          ? `<div class="field"><div class="field-label">从现有档案复制 <span class="field-hint">省得从空白开始</span></div>
+              <select class="control" data-lang-copy="1"><option value="">从空白开始</option>${copyOptions}</select></div>`
+          : ''
+      }
+      <div class="editor-grid">
+        <div class="field">
+          <div class="field-label">显示名</div>
+          <input id="lg-title" class="control" value="${esc(p.title || '')}" placeholder="例如 .NET" />
+        </div>
+        <div class="field">
+          <div class="field-label">标识 <span class="field-hint">小写字母/数字/短横线，改不了要新建</span></div>
+          <input id="lg-id" class="control" value="${esc(p.id || '')}" placeholder="my-lang" ${meta.isNew ? '' : 'readonly'} />
+        </div>
+        <div class="field">
+          <div class="field-label">缩写 <span class="field-hint">列表里显示，最多 6 个字符</span></div>
+          <input id="lg-short" class="control" value="${esc(p.short || '')}" placeholder="NET" />
+        </div>
+        <div class="field">
+          <div class="field-label">颜色</div>
+          <div class="swatches">${colors}</div>
+        </div>
+      </div>
+
+      <div class="section-label" style="margin-top:18px">识别规则</div>
+      <div class="field">
+        <div class="field-label">看到这些文件就认为是这种项目 <span class="field-hint">一行一条，可以用 *.csproj、**/*.csproj、package.json</span></div>
+        <textarea id="lg-detect" class="control" rows="3" placeholder="*.csproj&#10;*.sln">${esc(asLines(p.detect?.any || []))}</textarea>
+      </div>
+      <div class="field">
+        <div class="field-label">往下找几层</div>
+        <select id="lg-depth" class="control">
+          ${[0, 1, 2, 3]
+            .map((n) => `<option value="${n}" ${Number(p.detect?.maxDepth || 0) === n ? 'selected' : ''}>${n === 0 ? '只看这一层' : `往下一共 ${n} 层`}</option>`)
+            .join('')}
+        </select>
+      </div>
+
+      <div class="section-label" style="margin-top:18px">版本号</div>
+      <div class="field">
+        <div class="field-label">版本写在哪</div>
+        <select id="lg-source" class="control">
+          ${VERSION_SOURCES.map((item) => `<option value="${item.value}" ${source === item.value ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field" data-src="json regex">
+        <div class="field-label">版本文件 <span class="field-hint">一行一条，取第一个命中的</span></div>
+        <textarea id="lg-file" class="control" rows="2" placeholder="package.json">${esc(asLines(v.file || []))}</textarea>
+      </div>
+      <div class="field" data-src="json">
+        <div class="field-label">JSON 里的字段路径</div>
+        <input id="lg-path" class="control" value="${esc(v.path || 'version')}" placeholder="version" />
+      </div>
+      <div class="field" data-src="regex">
+        <div class="field-label">正则 <span class="field-hint">取第一个括号里的内容作为版本号；一行一条</span></div>
+        <textarea id="lg-patterns" class="control" rows="2" placeholder="&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;">${esc(asLines(v.patterns || []))}</textarea>
+      </div>
+      <div class="edit-grid-two">
+        <div class="field">
+          <div class="field-label">名称怎么取 <span class="field-hint">可选，正则</span></div>
+          <input id="lg-name" class="control" value="${esc(p.name?.pattern || '')}" placeholder="&lt;AssemblyName&gt;([^&lt;]+)&lt;/AssemblyName&gt;" />
+        </div>
+        <div class="field">
+          <div class="field-label">描述怎么取 <span class="field-hint">可选，正则</span></div>
+          <input id="lg-desc" class="control" value="${esc(p.description?.pattern || '')}" placeholder="&lt;Description&gt;([^&lt;]+)&lt;/Description&gt;" />
+        </div>
+      </div>
+      <div class="field">
+        <div class="field-label">读不到时的兜底版本</div>
+        <input id="lg-fallback" class="control" value="${esc(v.fallback || '')}" placeholder="1.0.0" />
+      </div>
+
+      <div class="section-label" style="margin-top:18px">打包方式</div>
+      <div id="lg-recipes">
+        ${(p.recipes || []).map((recipe, index) => recipeBlock(recipe, index)).join('') ||
+          '<div class="field-hint" style="margin-bottom:8px">还没有打包方式；不打包也能只发源码。</div>'}
+      </div>
+      <button class="btn btn-ghost btn-sm" data-lang-add-recipe="1">＋ 添加打包方式</button>
+
+      <div class="section-label" style="margin-top:18px">试一试</div>
+      <div class="try-row">
+        <select id="lg-try-dir" class="control">${tryOptions || '<option value="">先把扫描目录配好</option>'}</select>
+        <button class="btn btn-ghost btn-sm" data-lang-try="1">用这个项目试</button>
+      </div>
+      <div id="lg-try-out" class="try-out" hidden></div>
+    </div>
+    <div class="modal-foot">
+      ${meta.builtin && !meta.isNew ? '<button class="btn btn-ghost btn-sm" data-lang-reset="1">恢复默认</button>' : ''}
+      <button class="btn btn-ghost btn-sm" data-lang-back="1">返回</button>
+      <button class="btn btn-primary btn-sm" data-lang-save="1">保存</button>
+    </div>
+  </div>`;
+  modal.hidden = false;
+  syncEditorFields();
+}
+
+// 版本来源变了就把不相关的字段藏起来，少让人看没用的输入框
+function syncEditorFields() {
+  const select = $('#lg-source');
+  if (!select) return;
+  const source = select.value;
+  $$('[data-src]').forEach((node) => {
+    const accepted = node.dataset.src.split(' ');
+    node.hidden = !(accepted.includes(source) || (source === 'fixed' && accepted.includes('fallback')));
+  });
+}
+
+function collectLanguageEditor() {
+  const p = clone(editorProfile());
+  p.id = ($('#lg-id')?.value || p.id || '').trim();
+  p.title = ($('#lg-title')?.value || '').trim();
+  p.short = ($('#lg-short')?.value || '').trim();
+  p.color = state.langDraft.color || p.color;
+  p.detect = { any: linesOf($('#lg-detect')?.value), maxDepth: Number($('#lg-depth')?.value) || 0 };
+
+  const source = $('#lg-source')?.value || 'regex';
+  const version = { source };
+  if (source === 'json') {
+    version.file = linesOf($('#lg-file')?.value);
+    version.path = ($('#lg-path')?.value || 'version').trim();
+  } else if (source === 'regex') {
+    version.file = linesOf($('#lg-file')?.value);
+    version.patterns = linesOf($('#lg-patterns')?.value);
+    if (p.version?.ignore) version.ignore = p.version.ignore;
+  } else if (source === 'fixed') {
+    version.value = ($('#lg-fallback')?.value || '').trim();
+  }
+  version.fallback = ($('#lg-fallback')?.value || '').trim();
+  p.version = version;
+
+  p.name = { ...(p.name || {}) };
+  p.description = { ...(p.description || {}) };
+  const namePattern = ($('#lg-name')?.value || '').trim();
+  const descPattern = ($('#lg-desc')?.value || '').trim();
+  if (namePattern) p.name.pattern = namePattern;
+  else delete p.name.pattern;
+  if (descPattern) p.description.pattern = descPattern;
+  else delete p.description.pattern;
+
+  const recipes = [];
+  $$('[data-recipe]').forEach((node) => {
+    const index = Number(node.dataset.recipe);
+    const old = (editorProfile().recipes || [])[index] || {};
+    const commands = linesOf($(`[data-r-cmds="${index}"]`)?.value).map((run, i) => ({
+      run,
+      ...(old.commands?.[i]?.when ? { when: old.commands[i].when } : {}),
+    }));
+    const zip = ($(`[data-r-zip="${index}"]`)?.value || '').trim();
+    const zipDir = ($(`[data-r-zipdir="${index}"]`)?.value || '').trim();
+    recipes.push({
+      id: old.id || `recipe-${index + 1}`,
+      label: ($(`[data-r-label="${index}"]`)?.value || '').trim() || `打包方式 ${index + 1}`,
+      ...(old.when ? { when: old.when } : {}),
+      commands,
+      artifacts: linesOf($(`[data-r-artifacts="${index}"]`)?.value),
+      ...(zip ? { archive: { name: zip, dir: zipDir || '{out}' } } : {}),
+    });
+  });
+  p.recipes = recipes.filter((recipe) => recipe.commands.length || recipe.artifacts.length || recipe.archive);
+  return p;
+}
+
+async function saveLanguageDraft() {
+  const profile = collectLanguageEditor();
+  let res;
+  try {
+    const response = await fetch('/api/languages/save', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ profile }),
+    });
+    res = await response.json();
+    if (!response.ok || !res.ok) {
+      const first = res.errors?.[0]?.message || res.error || '保存失败';
+      toast(first, true);
+      return;
+    }
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  state.langs = res;
+  toast('已保存，项目列表会按新规则重新识别');
+  await refreshAfterLanguageChange();
+  renderLangList(res);
+}
+
+async function resetLanguage(id) {
+  const res = await api('/api/languages/reset', { method: 'POST', body: { id } });
+  state.langs = res;
+  await refreshAfterLanguageChange();
+  toast('已恢复默认');
+  renderLangList(res);
+}
+
+async function toggleLanguage(id, enabled) {
+  const res = await api('/api/languages/toggle', { method: 'POST', body: { id, enabled } });
+  state.langs = res;
+  await refreshAfterLanguageChange();
+  renderLangList(res);
+}
+
+async function refreshAfterLanguageChange() {
+  state.boot = await api('/api/state');
+  renderTopbar();
+  renderProjects();
+  renderRecent();
+  const still = (state.boot.projects || []).some((item) => samePath(item.dir, state.selected));
+  if (state.selected && still) {
+    await selectProject(state.selected);
+  } else if (!still) {
+    state.selected = '';
+    state.inspect = null;
+    const first = state.boot.projects?.[0];
+    if (first) await selectProject(first.dir);
+    else renderPanel();
+  }
+}
+
+async function tryLanguageDraft() {
+  const out = $('#lg-try-out');
+  const dir = $('#lg-try-dir')?.value || '';
+  if (!dir) {
+    toast('先在右上角配好扫描目录，或直接选一个项目', true);
+    return;
+  }
+  const profile = collectLanguageEditor();
+  out.hidden = false;
+  out.innerHTML = '<div class="try-line">正在试…</div>';
+  try {
+    const res = await api('/api/languages/test', { method: 'POST', body: { dir, profile } });
+    if (!res.ok) {
+      out.innerHTML = `<div class="try-line bad">${esc(res.errors?.[0]?.message || res.error || '试不出来')}</div>`;
+      return;
+    }
+    if (!res.matched) {
+      out.innerHTML = `<div class="try-line bad">没命中识别规则：这个目录里找不到 ${esc(asLines(profile.detect?.any || [])) || '任何线索'}</div>`;
+      return;
+    }
+    const recipes = (res.recipes || [])
+      .map(
+        (recipe) => `<div class="try-recipe">
+          <div class="try-recipe-head">${esc(recipe.label)}${recipe.archive ? `<span class="tag">打 zip</span>` : ''}</div>
+          ${(recipe.commands || []).map((cmd) => `<code class="try-cmd">$ ${esc(cmd)}</code>`).join('') || '<div class="field-hint">没有命令</div>'}
+          ${recipe.artifacts?.length ? `<div class="field-hint">产物：${esc(recipe.artifacts.join(' , '))}</div>` : ''}
+        </div>`,
+      )
+      .join('');
+    out.innerHTML = `<div class="try-line ok">认出来了：<strong>${esc(res.name || '(没命名)')}</strong> · 版本 <code>${esc(res.version || '—')}</code>${res.versionFile ? ` · 来自 <code>${esc(res.versionFile)}</code>` : ''}</div>
+      ${recipes || '<div class="field-hint">这个档案没有可用的打包方式（还是能只发源码）</div>'}`;
+  } catch (err) {
+    out.innerHTML = `<div class="try-line bad">${esc(err.message)}</div>`;
+  }
+}
+
 /* ---------------------------------- 事件 ---------------------------------- */
 function bindEvents() {
   buildRecentSlot();
@@ -990,6 +1445,7 @@ function bindEvents() {
     if (button) selectProject(button.dataset.recent);
   });
 
+  $('#lang-btn').addEventListener('click', () => openLanguagesModal().catch((err) => toast(err.message, true)));
   $('#root-btn').addEventListener('click', () => openRootModal());
   $('#creds-btn').addEventListener('click', () => openCredsModal());
   $('#add-root').addEventListener('click', () => addRootFlow().catch((err) => toast(err.message, true)));
@@ -1092,6 +1548,57 @@ function bindEvents() {
       addRootFlow();
       return;
     }
+    const editLang = event.target.closest('[data-lang-edit]');
+    if (editLang) {
+      const item = (state.langs?.items || []).find((entry) => entry.id === editLang.dataset.langEdit);
+      if (item) openLanguageEditor(item.profile, { isNew: false, builtin: item.builtin });
+      return;
+    }
+    if (event.target.closest('[data-lang-new]')) {
+      openLanguageEditor(state.langs?.blank || { id: '', title: '', short: '', color: '#4ade80', detect: { any: [], maxDepth: 1 }, version: { source: 'regex' }, recipes: [] }, { isNew: true });
+      return;
+    }
+    if (event.target.closest('[data-lang-back]')) {
+      renderLangList(state.langs || { items: [] });
+      return;
+    }
+    if (event.target.closest('[data-lang-save]')) {
+      saveLanguageDraft().catch((err) => toast(err.message, true));
+      return;
+    }
+    const resetId = event.target.closest('[data-lang-reset]');
+    if (resetId) {
+      const id = editorProfile().id;
+      resetLanguage(id)
+        .then(() => renderLangList(state.langs || { items: [] }))
+        .catch((err) => toast(err.message, true));
+      return;
+    }
+    const delRecipe = event.target.closest('[data-r-del]');
+    if (delRecipe) {
+      state.langDraft.profile = collectLanguageEditor();
+      state.langDraft.profile.recipes.splice(Number(delRecipe.dataset.rDel), 1);
+      renderLanguageEditor();
+      return;
+    }
+    if (event.target.closest('[data-lang-add-recipe]')) {
+      state.langDraft.profile = collectLanguageEditor();
+      state.langDraft.profile.recipes.push({ id: `recipe-${Date.now().toString(36)}`, label: '新的打包方式', commands: [], artifacts: [] });
+      renderLanguageEditor();
+      return;
+    }
+    const swatch = event.target.closest('[data-pick-color]');
+    if (swatch) {
+      state.langDraft.profile = collectLanguageEditor();
+      state.langDraft.color = swatch.dataset.pickColor;
+      state.langDraft.profile.color = swatch.dataset.pickColor;
+      renderLanguageEditor();
+      return;
+    }
+    if (event.target.closest('[data-lang-try]')) {
+      tryLanguageDraft().catch((err) => toast(err.message, true));
+      return;
+    }
     if (event.target.closest('[data-recheck]')) {
       applySettings({ refreshCredentials: true })
         .then(() => openCredsModal())
@@ -1100,6 +1607,27 @@ function bindEvents() {
   });
 
   modal.addEventListener('change', (event) => {
+    const langToggle = event.target.closest('[data-lang-toggle]');
+    if (langToggle) {
+      toggleLanguage(langToggle.dataset.langToggle, langToggle.checked).catch((err) => toast(err.message, true));
+      return;
+    }
+    const copyFrom = event.target.closest('[data-lang-copy]');
+    if (copyFrom && copyFrom.value) {
+      const item = (state.langs?.items || []).find((entry) => entry.id === copyFrom.value);
+      if (item) {
+        state.langDraft.profile = clone(item.profile);
+        state.langDraft.profile.id = '';
+        state.langDraft.profile.title = `${item.profile.title}（我的）`;
+        state.langDraft.color = item.profile.color;
+        renderLanguageEditor();
+      }
+      return;
+    }
+    if (event.target.id === 'lg-source') {
+      syncEditorFields();
+      return;
+    }
     const depth = event.target.closest('[data-depth]');
     if (!depth) return;
     applySettings({ depth: Number(depth.value) })

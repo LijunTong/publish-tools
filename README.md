@@ -2,7 +2,13 @@
 
 把「项目」发到各个平台的本地工具：选项目 → 勾平台 → 点开始。全程网页操作，不用记命令。
 
+不挑项目类型：Node / .NET / Java / Python / Rust / Go / PHP / Ruby / C++ 都认（识别规则、版本号位置、打包命令、产物 glob 都能在界面里改，也能自己加一个）。
+
 ![界面](docs/screenshot.png)
+
+![.NET 项目：语言、版本号写在哪个文件、打包方式都自动认出来](docs/screenshot-dotnet.png)
+
+![语言档案编辑器：识别规则 / 版本号 / 打包命令 / 产物 glob 都能改](docs/screenshot-languages.png)
 
 ![Release 卡：发布内容可选安装包 + 源码，或只发源码](docs/screenshot-release.png)
 
@@ -32,8 +38,35 @@
 5. 发布完的链接（PR / npm / Release）会挂在结果卡上，历史记录在左下角，地址栏 `#run/<id>` 可以直接打开某次发布。
 6. Release 卡上的「发布内容」默认按项目猜：有 `electron-builder` 配置就打安装包一并上传，没有就只发源码（tag + Release，源码由 GitHub 自动生成 zip/tar.gz）。随时可以改，改完检查项会跟着重算。
 7. 想直接打开某个项目：`http://127.0.0.1:5180/?dir=E:\AIAgentWorkspace\Project\Something`。
+8. 语言的规则不对（比如你的版本号写在别的文件里）：右上角「语言」→ 选一种 → 改识别规则、版本号来源、打包命令、产物 glob → 保存，回项目页会按新规则重新识别。`?lang=1` 直接打开语言列表，`?lang=dotnet` 直接打开某个档案。
 
 能选择的都给成按钮/下拉，必须填的（描述、图标、发布说明）已经从 `package.json`、git 标签和提交历史里预填好了。
+
+## 支持哪些项目（语言档案）
+
+右上角「语言」里有 10 个内置档案，命中哪条就用哪条：
+
+| 档案 | 认出项目的文件 | 版本号来自 | 内置打包方式 |
+| --- | --- | --- | --- |
+| Node / Electron | `package.json` | `package.json` 的 `version` | electron-builder 安装包 / 源码 zip |
+| .NET | `*.csproj` `*.sln` `*.slnx` `**/*.csproj` | `.csproj` 里的 `<Version>` | 便携版 zip（`dotnet publish`）/ 项目自带脚本 |
+| Java (Maven) | `pom.xml` | `<version>`（跳过 `<parent>`） | `mvn -B package` |
+| Java (Gradle) | `build.gradle` `build.gradle.kts` | `version = 'x.y.z'` | `gradlew build -x test` |
+| Python | `pyproject.toml` `setup.py` `requirements.txt` `Pipfile` | `pyproject.toml` / `setup.py` 里的 version | `python -m build` |
+| Rust | `Cargo.toml` | `Cargo.toml` 的 `version` | `cargo build --release` |
+| Go | `go.mod` | git tag | `go build`（`{out}`） |
+| PHP | `composer.json` | `composer.json` 的 `version` | 打 zip（排除 `node_modules` `vendor/bin` 等） |
+| Ruby | `*.gemspec` `Gemfile` | `*.gemspec` 里的 version | `gem build` |
+| C++ (CMake) | `CMakeLists.txt` | `project(... VERSION x.y.z)` | `cmake -B {out}/build` + `cmake --build` |
+
+一个档案长这样（就是「语言」弹窗里那几栏）：
+
+- **识别规则**：看到哪些文件算这个项目，可以写 `*.csproj` 这种浅规则，也可以写 `**/*.csproj` 往下找（层数可调）。
+- **版本号**：`JSON 字段` / `文本文件正则` / `git tag` / `固定值` / `不改`，选「文本文件正则」时填版本文件和正则。
+- **打包方式**（可多个）：每条若干行命令 + 产物 glob（`dist/*.exe`、`{out}/**/*`，支持 `!` 排除），可选「打包成 zip」。
+- 命令和 glob 里的占位符：`{dir}` `{project}` `{version}` `{name}` `{out}` `{pkgBuildOutput}`。`{out}` 是平台自己的临时目录 `.data/build/<运行 id>`。
+
+没被任何档案认出来的目录，只要是个 git 仓库也会列出来——这样可以只发源码 Release。
 
 ## 凭据
 
@@ -51,10 +84,13 @@
 
 步骤的 `key` 要带平台前缀（如 `npm/publish`），因为同一次发布里多个平台的步骤会排在一条时间线上。字段与步骤的完整契约见 `src/targets/README.md`。
 
+接一种新的语言**不用写代码**：右上角「语言」→「新建语言」，填识别规则和打包命令，保存后立刻生效（内置档案被改过的会标记「改过」，可以一键「恢复默认」）。档案存在 `.data/settings.json` 里，不进你的项目。
+
 ## 数据放在哪
 
 - 平台自己的数据全在 `.data/`（`settings.json`、`history.json`、`runs/<id>.json`），**不会写进你的项目**，所以不会弄脏工作区、也不会挡住 Release 要求的工作区干净检查。
-- 升级版本号时会用 `npm version --no-git-tag-version` 改项目里的 `package.json`，并 `git commit` 一次（这是发布本身的一部分）。
+- 升级版本号时按语言档案改对应的版本文件（`package.json` / `.csproj` / `pom.xml` / `Cargo.toml` …），再 `git commit` 一次（这是发布本身的一部分）。
+- 打包产物落在 `.data/build/<运行 id>/`，不会写进项目目录。
 
 ## 测试
 
@@ -62,7 +98,7 @@
 npm test
 ```
 
-覆盖：配置归一化、适配器契约（字段/步骤/唯一性）、运行器成功与失败续跑路径。
+覆盖：配置归一化、适配器契约（字段/步骤/唯一性）、运行器成功与失败续跑路径、glob 匹配、语言档案（识别/读版本/改版本）、.NET 端到端识别。
 
 ## 故障排查
 
@@ -74,3 +110,6 @@ npm test
 | 市场卡「远端检查没做成 / fetch failed」 | 访问 GitHub 失败，网络恢复后点「重新检测」 |
 | 端口被占用 | 程序会自动 +1 顺延，并用顺延后的地址打开浏览器 |
 | 提示工作区有未提交改动 | 先提交或暂存，再升级版本号 |
+| Release 卡说「没读到版本号」 | 项目的版本文件里没有版本号：右上角「语言」把版本来源改成「固定值」，或先在项目里写上版本 |
+| Release 卡说「产物还没生成」 | 只是提醒：点开始发布会先跑打包命令再上传 |
+| 打包命令报错找不到 `mvn` / `cargo` | 这台机器没装对应工具链：装上后「重新检测」，或把打包方式改成「只发源码」 |

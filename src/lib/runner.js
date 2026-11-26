@@ -3,10 +3,11 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { RUNS_DIR, HISTORY_FILE } from './paths.js';
+import { DATA_DIR, RUNS_DIR, HISTORY_FILE } from './paths.js';
 import { buildContext } from './context.js';
 import { readPackageJson as readPkg } from './projects.js';
-import { runProcess, humanBytes, humanDuration } from './proc.js';
+import { bumpVersionString, writeVersion } from './languages.js';
+import { runProcess, runCommandLine, humanBytes, humanDuration } from './proc.js';
 import { tokenFor, clearCredentialCache } from './credentials.js';
 import { createGithub } from './github.js';
 import { getTarget, targets, withDefaults } from '../targets/index.js';
@@ -16,7 +17,7 @@ const MAX_LOG_LINES = 600;
 const MAX_HISTORY = 100;
 const runs = new Map();
 
-const BASE_CTX_KEYS = new Set(['dir', 'name', 'pkgName', 'pkg', 'git', 'iconFile', 'env']);
+const BASE_CTX_KEYS = new Set(['dir', 'name', 'pkgName', 'pkg', 'version', 'info', 'projectFile', 'lang', 'git', 'iconFile', 'env']);
 
 /* ---------------------------------- 存档 ---------------------------------- */
 
@@ -153,6 +154,17 @@ function makeApi(run, step, ctx, options) {
         timeoutMs: opts.timeoutMs || 900000,
         onLine: (line, stream) => pushLog(run, step, line, stream === 'stderr' ? 'warn' : 'out'),
       }),
+    // 用户的「语言档案」里写的是整行命令（可能带 &&），走 shell 执行
+    runLine: (line, opts = {}) =>
+      runCommandLine(line, {
+        cwd: opts.cwd || ctx.dir,
+        env: opts.env,
+        signal: run.controller.signal,
+        timeoutMs: opts.timeoutMs || 3600000,
+        onLine: (text, stream) => pushLog(run, step, text, stream === 'stderr' ? 'warn' : 'out'),
+      }),
+    // 打包输出放平台自己的目录，不弄脏用户项目
+    outDir: path.join(DATA_DIR, 'build', run.id),
     token: tokenFor,
     client: (token) => createGithub(token),
   };
@@ -179,18 +191,46 @@ function bumpArgFor(level) {
 async function bumpVersion(ctx, run, api) {
   const level = bumpArgFor(run.bump);
   if (!level) return { skipped: '保持当前版本' };
+  const profile = ctx.lang?.profile;
+  if (!profile) throw new Error('没识别出项目语言，不知道版本写在哪，无法升级版本号');
+  const source = String(profile.version?.source || 'none');
+  if (source === 'fixed' || source === 'none') {
+    throw new Error('这种项目没有可改的版本号，发布时选「不改版本」');
+  }
   if (ctx.git?.isRepo && ctx.git.dirty) throw new Error('工作区有未提交改动，先提交再用版本号升级');
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  const res = await api.exec(npmCmd, ['version', level, '--no-git-tag-version'], { timeoutMs: 120000 });
-  if (res.code !== 0) throw new Error(`npm version ${level} 失败（退出码 ${res.code}）`);
-  ctx.pkg = await readPkg(ctx.dir);
-  run.version = ctx.pkg.version;
-  api.log(`版本号 → ${ctx.pkg.version}`);
+
+  const current = String(ctx.version || ctx.info?.version || '');
+  const next = bumpVersionString(current, level);
+  if (!next.ok) throw new Error(next.reason);
+
+  if (source === 'git-tag') {
+    // 版本记在 git tag 上，文件里没有版本号
+    run.version = next.version;
+    ctx.version = next.version;
+    if (ctx.info) ctx.info.version = next.version;
+    api.log(`版本号 → ${next.version}（这个项目用 git tag 记版本，不改文件）`);
+    return { version: next.version, file: '', changed: false };
+  }
+
+  const written = await writeVersion(ctx.dir, profile, next.version);
+  if (!written.ok) throw new Error(written.reason);
+  ctx.version = next.version;
+  if (ctx.info) ctx.info.version = next.version;
+  run.version = next.version;
+  try {
+    ctx.pkg = await readPkg(ctx.dir);
+  } catch {
+    /* 非 Node 项目保持原样 */
+  }
+  const shown = written.file ? path.relative(ctx.dir, written.file) || path.basename(written.file) : '';
+  api.log(`版本号 ${current || '(空)'} → ${next.version}${shown ? `（改了 ${shown}）` : ''}`);
+
   if (ctx.git?.isRepo) {
-    const commit = await api.exec('git', ['commit', '-am', `chore(release): v${ctx.pkg.version}`]);
+    const commit = await api.exec('git', ['commit', '-am', `chore(release): v${next.version}`]);
     if (commit.code !== 0) throw new Error('提交版本号失败（git commit）');
     api.log('已提交版本号');
   }
+  return { version: next.version, file: written.file, changed: written.changed };
 }
 
 async function execute(run) {

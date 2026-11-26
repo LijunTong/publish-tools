@@ -1,16 +1,25 @@
-import { existsSync, statSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { statSync } from 'node:fs';
 import path from 'node:path';
 import releaseNotes from '../vendor/release/release-notes.cjs';
 import { tagState } from '../lib/git.js';
 import { createGithub } from '../lib/github.js';
 import { tokenFor } from '../lib/credentials.js';
 import { humanBytes } from '../lib/proc.js';
+import { createZip } from '../lib/zip.js';
+import {
+  conditionHolds,
+  defaultVars,
+  expandPlaceholders,
+  resolveRecipe,
+  resolveRecipeArtifacts,
+  resolveRecipes,
+} from '../lib/languages.js';
 import { withDefaults } from './index.js';
 
-function artifactsDir(ctx) {
-  const configured = ctx.pkg?.build?.directories?.output;
-  return path.resolve(ctx.dir, configured || 'dist');
+const SOURCE_ONLY = 'source';
+
+function appName(ctx) {
+  return ctx.pkg?.productName || ctx.pkg?.name || ctx.name;
 }
 
 function autoNotes(ctx, version) {
@@ -19,67 +28,32 @@ function autoNotes(ctx, version) {
       root: ctx.dir,
       version,
       tag: `v${version}`,
-      title: ctx.pkg?.productName || ctx.pkg?.name || ctx.name,
+      title: appName(ctx),
     });
   } catch {
     return '';
   }
 }
 
-async function findArtifacts(ctx, version) {
-  const dir = artifactsDir(ctx);
-  let names = [];
-  try {
-    names = await readdir(dir);
-  } catch {
-    return { dir, files: [] };
-  }
-  const exeCandidates = names.filter((n) => /\.exe$/i.test(n));
-  const exe =
-    exeCandidates.find((n) => version !== '' && n.includes(version)) ||
-    exeCandidates.find((n) => /setup/i.test(n)) ||
-    exeCandidates[0] ||
-    '';
-  const files = [];
-  if (exe) files.push(path.join(dir, exe));
-  const yml = names.find((n) => n === 'latest.yml');
-  if (yml) files.push(path.join(dir, yml));
-  if (exe) {
-    const base = exe.replace(/\.exe$/i, '');
-    for (const name of names) {
-      if (/\.blockmap$/i.test(name) && name.startsWith(base)) files.push(path.join(dir, name));
-    }
-  }
-  return { dir, files, exeFile: exe ? path.join(dir, exe) : '' };
-}
-
-// 发布内容：能打包就给「安装包」，否则默认只发源码（GitHub 自动附带 zip/tar.gz）
-function contentOptions(ctx) {
-  if (ctx.pkg?.build) {
-    return [
-      { value: 'installer', label: '安装包 + 源码（打包后上传）' },
-      { value: 'source', label: '只发源码（GitHub 自动附带 zip/tar.gz）' },
-    ];
-  }
-  return [{ value: 'source', label: '只发源码（GitHub 自动附带 zip/tar.gz）' }];
-}
-
-function defaultContent(ctx) {
-  return ctx.pkg?.build ? 'installer' : 'source';
-}
-
+/** 打包方式下拉：第一项永远是「只发源码」，后面是这个项目能用的打包方式 */
 export async function releaseFields(ctx) {
-  const version = String(ctx.pkg?.version || '');
+  const recipes = await resolveRecipes(ctx.lang?.profile, ctx);
+  const options = [
+    { value: SOURCE_ONLY, label: '只发源码（不打包，GitHub 自动附带 zip/tar.gz）' },
+    ...recipes.map((recipe) => ({ value: recipe.id, label: recipe.label || recipe.id })),
+  ];
+  const version = String(ctx.version || '');
+
   return [
     {
-      key: 'content',
-      label: '发布内容',
+      key: 'recipe',
+      label: '打包方式',
       type: 'select',
-      default: defaultContent(ctx),
-      options: contentOptions(ctx),
-      hint: ctx.pkg?.build
-        ? '选「只发源码」会跳过打包，直接打 tag 建 Release'
-        : '这个项目没有 electron-builder 配置，只能发源码',
+      default: recipes[0]?.id || SOURCE_ONLY,
+      options,
+      hint: recipes.length
+        ? '命令来自「语言档案」，可以在右上角「语言」里改'
+        : '这个项目没有匹配到打包方式，只能发源码；也可以去「语言」里加一个',
     },
     {
       key: 'tagPrefix',
@@ -87,8 +61,8 @@ export async function releaseFields(ctx) {
       type: 'select',
       default: 'v',
       options: [
-        { value: 'v', label: `带 v：v${ctx.pkg?.version || '1.0.0'}（推荐）` },
-        { value: '', label: `不带 v：${ctx.pkg?.version || '1.0.0'}` },
+        { value: 'v', label: version ? `带 v：v${version}（推荐）` : '带 v（推荐）' },
+        { value: '', label: version ? `不带 v：${version}` : '不带 v' },
       ],
       hint: 'Release 名称和 tag 用同一种写法',
     },
@@ -96,7 +70,7 @@ export async function releaseFields(ctx) {
       key: 'notes',
       label: '发布说明',
       type: 'textarea',
-      default: autoNotes(ctx, version),
+      default: autoNotes(ctx, String(ctx.version || '')),
       hint: '按 git 提交自动生成，可直接改；清空则重新生成',
     },
     {
@@ -109,16 +83,23 @@ export async function releaseFields(ctx) {
   ];
 }
 
+function commandTitle(entry, index) {
+  const line = typeof entry === 'string' ? entry : String(entry?.run || '');
+  const short = line.length > 26 ? `${line.slice(0, 26)}…` : line;
+  return `${index + 1}. ${short || '命令'}`;
+}
+
 const target = {
   id: 'github-release',
   title: '发布 GitHub Release',
-  blurb: '打 tag、推分支、建 Release；能打包就上传安装包，没有打包配置就只发源码。',
+  blurb: '打 tag、推分支、建 Release；能打包就上传产物，也可以只发源码。',
   requires: ['github'],
 
   detect(ctx) {
+    // ctx.git 为 null 表示「还没读 git」，此时只做弱判断（列表里的角标就是这么用的）
     if (ctx.git && !ctx.git.isRepo) return { ok: false, reason: '不是一个 git 仓库' };
     if (ctx.git && !ctx.git.github) return { ok: false, reason: '没有指向 GitHub 的 remote' };
-    return { ok: true, partial: !ctx.git || !ctx.pkg?.version };
+    return { ok: true, partial: !ctx.git || !ctx.version };
   },
 
   fields(ctx) {
@@ -129,18 +110,18 @@ const target = {
     const resolved = withDefaults(await releaseFields(ctx), options);
     const items = [];
     const push = (level, title, detail) => items.push({ level, title, ...(detail ? { detail } : {}) });
-    const pkg = ctx.pkg || {};
     const git = ctx.git || {};
-    const version = String(pkg.version || '');
+    const version = String(ctx.version || '');
+    const profile = ctx.lang?.profile || null;
 
-    if (!version) push('block', 'package.json 没有 version', '发布需要版本号');
+    if (!version) {
+      push('block', '没读到版本号', '去右上角「语言」里检查版本文件与正则，或选「不改版本」');
+    }
 
     if (!git.isRepo) {
       push('block', '不是一个 git 仓库', 'Release 需要 git 历史与 tag');
     } else {
-      if (!git.isRepoSelf) {
-        push('warn', '项目目录不是仓库根目录', `仓库根在 ${git.topLevel}`);
-      }
+      if (!git.isRepoSelf) push('warn', '项目目录不是仓库根目录', `仓库根在 ${git.topLevel}`);
       if (!git.github) {
         push('block', '没有指向 GitHub 的 remote', 'git remote add origin https://github.com/owner/repo.git');
       } else {
@@ -163,20 +144,28 @@ const target = {
       }
     }
 
-    if (resolved.content === 'installer') {
-      if (!pkg.build) {
-        push('block', '没有 electron-builder 配置', '选「只发源码」就不需要打包配置');
-      } else {
-        push('ok', `应用 ${pkg.build.appId || pkg.build.productName || '-'}`);
-        const installed =
-          existsSync(path.join(ctx.dir, 'node_modules', 'electron-builder')) ||
-          Boolean(pkg.devDependencies?.['electron-builder']);
-        if (!installed) push('warn', '没有装 electron-builder', '先 npm install');
-        if (pkg.scripts?.typecheck) push('ok', '会先跑 typecheck');
-        if (pkg.scripts?.build) push('ok', '会先跑 build');
-      }
-    } else {
+    if (profile) push('ok', `按「${profile.title}」档案打包`, profile.recipes?.length ? `能用的打包方式：${profile.recipes.map((r) => r.label || r.id).join('、')}` : '这个档案没有打包方式');
+
+    if (resolved.recipe === SOURCE_ONLY) {
       push('ok', '只发源码，不打包', 'GitHub 会给这次 Release 自动附带 Source code (zip) / (tar.gz)');
+    } else {
+      const recipe = await resolveRecipe(profile, ctx, resolved.recipe);
+      if (!recipe) {
+        push('block', '这个打包方式当前不可用', '换一个打包方式，或去「语言」里改条件');
+      } else {
+        push('ok', `打包方式：${recipe.label || recipe.id}`, `${(recipe.commands || []).length} 条命令`);
+        const vars = defaultVars(ctx, { out: '' });
+        const existing = await resolveRecipeArtifacts(recipe, ctx, vars).catch(() => []);
+        if (recipe.archive) {
+          push('ok', `打包成 ${expandPlaceholders(recipe.archive.name, { name: appName(ctx), version })}`, '压缩后上传');
+        }
+        if (recipe.artifacts?.length) {
+          if (existing.length) push('ok', `已经找到 ${existing.length} 个产物`, existing.map((f) => path.basename(f)).slice(0, 3).join('、'));
+          else push('warn', '产物还没生成', '会在打包命令跑完后上传');
+        } else if (!recipe.archive) {
+          push('block', '这个打包方式没有声明产物', '去「语言」里给它加一条产物 glob，或选「只发源码」');
+        }
+      }
     }
 
     const tag = `${resolved.tagPrefix}${version}`;
@@ -187,17 +176,13 @@ const target = {
       else push('ok', `会新建 tag ${tag}`);
     }
 
-    const dir = artifactsDir(ctx);
-    if (resolved.content === 'installer' && !existsSync(dir)) {
-      push('warn', '打包输出目录还不存在', `${dir} 会在打包时创建`);
-    }
-
     return { items, ready: !items.some((item) => item.level === 'block'), options: resolved };
   },
 
   async steps(ctx, options) {
     const resolved = withDefaults(await releaseFields(ctx), options);
-    const isWin = process.platform === 'win32';
+    const profile = ctx.lang?.profile || null;
+    const recipe = resolved.recipe === SOURCE_ONLY ? null : await resolveRecipe(profile, ctx, resolved.recipe);
     const tagOf = (version) => `${resolved.tagPrefix}${version}`;
     const notesOf = (version) => {
       const raw = String(resolved.notes || '').trim();
@@ -207,11 +192,13 @@ const target = {
       const head = (lines[0] || '').trim();
       const freshTag = tagOf(version);
       if (head && head.endsWith(freshTag) === false && /(^|\s)v?\d+\.\d+\.\d+$/.test(head)) {
-        const prefix = head.replace(/(^|\s)v?\d+\.\d+\.\d+$/, '').trim() || String(ctx.pkg?.productName || ctx.pkg?.name || ctx.name);
+        const prefix = head.replace(/(^|\s)v?\d+\.\d+\.\d+$/, '').trim() || appName(ctx);
         lines[0] = `${prefix} ${freshTag}`;
       }
       return lines.join('\n');
     };
+    const versionOf = (innerCtx) => String(innerCtx.version || innerCtx.info?.version || '');
+    const varsOf = (innerCtx, api) => defaultVars(innerCtx, { out: api.outDir });
 
     const steps = [
       {
@@ -223,57 +210,69 @@ const target = {
           if (!git.github) throw new Error('没有指向 GitHub 的 remote');
           if (git.dirty) throw new Error(`有 ${git.dirtyCount} 个文件没提交，先提交再发布`);
           if (!git.branch) throw new Error('当前处于 detached HEAD，先切回分支');
-          if (!innerCtx.pkg?.version) throw new Error('package.json 没有 version');
+          const version = versionOf(innerCtx);
+          if (!version) throw new Error('没读到版本号，去「语言」里检查版本文件与正则');
           if (git.branch !== git.defaultBranch) {
             api.log(`注意：当前分支 ${git.branch}，默认分支 ${git.defaultBranch}`, 'warn');
           }
-          api.log(`目标：${git.github.slug} · ${tagOf(innerCtx.pkg.version)}`);
-          api.log(resolved.content === 'source' ? '模式：只发源码（不打包）' : '模式：安装包 + 源码');
+          api.log(`目标：${git.github.slug} · ${tagOf(version)}`);
+          api.log(recipe ? `模式：${recipe.label || recipe.id}` : '模式：只发源码（不打包）');
+          if (recipe) api.log(`打包目录：${api.outDir}`);
         },
       },
-      {
-        key: 'github-release/typecheck',
-        packaging: true,
-        title: '类型检查',
+    ];
+
+    for (const entry of recipe?.commands || []) {
+      const index = steps.length;
+      steps.push({
+        key: `github-release/cmd-${index}`,
+        title: commandTitle(entry, index - 1),
         async run(innerCtx, api) {
-          if (!innerCtx.pkg?.scripts?.typecheck) return { skipped: '没有 typecheck 脚本' };
-          const res = await api.exec(isWin ? 'npm.cmd' : 'npm', ['run', 'typecheck'], { timeoutMs: 600000 });
-          if (res.code !== 0) throw new Error(`typecheck 失败（退出码 ${res.code}）`);
+          const run = typeof entry === 'string' ? entry : String(entry?.run || '');
+          if (!run) return { skipped: '空命令' };
+          const when = typeof entry === 'string' ? null : entry.when;
+          if (!(await conditionHolds(when, innerCtx.dir, innerCtx.pkg))) {
+            return { skipped: '条件不满足，跳过' };
+          }
+          const line = expandPlaceholders(run, varsOf(innerCtx, api));
+          api.log(`$ ${line}`);
+          const res = await api.runLine(line, { timeoutMs: 3600000 });
+          if (res.code !== 0) throw new Error(`命令失败（退出码 ${res.code}）：${line}`);
         },
-      },
-      {
-        key: 'github-release/build',
-        packaging: true,
-        title: '构建产物',
+      });
+    }
+
+    if (recipe?.archive) {
+      steps.push({
+        key: 'github-release/archive',
+        title: '打包成 zip',
         async run(innerCtx, api) {
-          if (!innerCtx.pkg?.scripts?.build) return { skipped: '没有 build 脚本' };
-          const res = await api.exec(isWin ? 'npm.cmd' : 'npm', ['run', 'build'], { timeoutMs: 1800000 });
-          if (res.code !== 0) throw new Error(`build 失败（退出码 ${res.code}）`);
+          const vars = varsOf(innerCtx, api);
+          const zipName = expandPlaceholders(recipe.archive.name || '{name}-{version}.zip', vars);
+          const zipPath = path.join(api.outDir, path.basename(zipName));
+          const sourceDir = expandPlaceholders(recipe.archive.dir || '{out}', vars);
+          api.log(`压缩 ${sourceDir} → ${zipPath}`);
+          const res = await createZip({
+            zipPath,
+            dir: sourceDir,
+            exclude: recipe.archive.exclude || [],
+            onLine: (line) => api.log(line, 'out'),
+          });
+          if (res.code !== 0) throw new Error(`压缩失败（退出码 ${res.code}）`);
+          const size = statSync(zipPath).size;
+          api.log(`已生成 ${path.basename(zipPath)} · ${humanBytes(size)}`);
+          innerCtx.artifacts = [...(innerCtx.artifacts || []), zipPath];
+          innerCtx.archivePath = zipPath;
         },
-      },
-      {
-        key: 'github-release/package',
-        packaging: true,
-        title: '打包安装包',
-        async run(innerCtx, api) {
-          const args = ['electron-builder'];
-          if (isWin) args.push('--win', 'nsis');
-          args.push('--publish', 'never', '--config.npmRebuild=false');
-          api.log(`npx ${args.join(' ')}`);
-          const res = await api.exec(isWin ? 'npx.cmd' : 'npx', args, { timeoutMs: 3600000 });
-          if (res.code !== 0) throw new Error(`electron-builder 失败（退出码 ${res.code}）`);
-          const found = await findArtifacts(innerCtx, String(innerCtx.pkg.version));
-          if (!found.exeFile) throw new Error(`打完了但没找到安装包（${found.dir}）`);
-          const size = statSync(found.exeFile).size;
-          api.log(`安装包 ${path.basename(found.exeFile)} · ${humanBytes(size)}`);
-          innerCtx.artifacts = found.files;
-        },
-      },
+      });
+    }
+
+    steps.push(
       {
         key: 'github-release/tag',
         title: '打 tag',
         async run(innerCtx, api) {
-          const version = String(innerCtx.pkg.version);
+          const version = versionOf(innerCtx);
           const tag = tagOf(version);
           const message = notesOf(version);
           const state = await tagState(innerCtx.dir, tag);
@@ -281,9 +280,7 @@ const target = {
             api.log(`tag ${tag} 已指向当前提交，跳过`);
             return { skipped: 'tag 已存在' };
           }
-          const args = state.exists
-            ? ['tag', '-f', '-a', tag, '-m', message]
-            : ['tag', '-a', tag, '-m', message];
+          const args = state.exists ? ['tag', '-f', '-a', tag, '-m', message] : ['tag', '-a', tag, '-m', message];
           if (state.exists) api.log(`移动已存在的 tag ${tag}`, 'warn');
           const res = await api.exec('git', args);
           if (res.code !== 0) throw new Error(`打 tag 失败（退出码 ${res.code}）`);
@@ -304,7 +301,7 @@ const target = {
         key: 'github-release/pushTag',
         title: '推送 tag',
         async run(innerCtx, api) {
-          const tag = tagOf(String(innerCtx.pkg.version));
+          const tag = tagOf(versionOf(innerCtx));
           const state = await tagState(innerCtx.dir, tag);
           const ref = `refs/tags/${tag}`;
           const args = state.exists && !state.isHead ? ['push', '-f', 'origin', ref] : ['push', 'origin', ref];
@@ -320,16 +317,28 @@ const target = {
           if (!token) throw new Error('没有 GitHub 凭据：先 gh auth login，或设置 GITHUB_TOKEN');
           const client = createGithub(token);
           const gh = innerCtx.git.github;
-          const version = String(innerCtx.pkg.version);
+          const version = versionOf(innerCtx);
           const tag = tagOf(version);
-          const sourceOnly = resolved.content === 'source';
-          const files = sourceOnly
-            ? []
-            : innerCtx.artifacts && innerCtx.artifacts.length
+          const vars = varsOf(innerCtx, api);
+
+          let files = [];
+          if (recipe) {
+            files = innerCtx.artifacts?.length
               ? innerCtx.artifacts
-              : (await findArtifacts(innerCtx, version)).files;
-          if (!sourceOnly && !files.length) throw new Error(`没有可上传的产物（${artifactsDir(innerCtx)}）`);
-          if (sourceOnly) api.log('只发源码：不上传附件，源码由 GitHub 自动附带');
+              : await resolveRecipeArtifacts(recipe, innerCtx, vars);
+            files = [...new Set(files)].filter((file) => {
+              try {
+                return statSync(file).isFile();
+              } catch {
+                return false;
+              }
+            });
+            if (!files.length) {
+              throw new Error('没有找到产物：检查「语言」里的产物 glob，或改成只发源码');
+            }
+          } else {
+            api.log('只发源码：不上传附件，源码由 GitHub 自动附带');
+          }
 
           const payload = {
             name: tag,
@@ -338,9 +347,7 @@ const target = {
             prerelease: resolved.prerelease === true,
           };
 
-          const lookup = await client.request(
-            `/repos/${gh.owner}/${gh.repo}/releases/tags/${encodeURIComponent(tag)}`,
-          );
+          const lookup = await client.request(`/repos/${gh.owner}/${gh.repo}/releases/tags/${encodeURIComponent(tag)}`);
           let release = lookup.ok ? lookup.data : null;
           if (release) {
             api.log(`Release 已存在（id=${release.id}），更新说明`);
@@ -368,9 +375,7 @@ const target = {
             for (const asset of assets.data) {
               if (!wanted.has(asset.name)) continue;
               api.log(`删除同名旧附件 ${asset.name}`);
-              await client.request(`/repos/${gh.owner}/${gh.repo}/releases/assets/${asset.id}`, {
-                method: 'DELETE',
-              });
+              await client.request(`/repos/${gh.owner}/${gh.repo}/releases/assets/${asset.id}`, { method: 'DELETE' });
             }
           }
 
@@ -386,14 +391,13 @@ const target = {
             });
             api.log(`已上传 ${asset?.name || name}`);
           }
-          api.progress(100, sourceOnly ? '源码 Release 就绪' : 'Release 就绪');
+          api.progress(100, files.length ? 'Release 就绪' : '源码 Release 就绪');
           api.link(release.html_url, '查看 Release');
         },
       },
-    ];
+    );
 
-    // 只发源码时跳过 typecheck / build / package 三步
-    return resolved.content === 'source' ? steps.filter((step) => !step.packaging) : steps;
+    return steps;
   },
 
   summary() {

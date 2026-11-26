@@ -26,7 +26,11 @@ export default {
 | --- | --- |
 | `ctx.dir` | 项目绝对路径 |
 | `ctx.name` | `productName` 或 `name` |
-| `ctx.pkg` | 解析后的 `package.json`（**bump 之后平台会重写它**） |
+| `ctx.version` | 当前版本号（来自语言档案，字符串；读不到是 `''`） |
+| `ctx.info` | `{ name, version, description, file, source }`，语言档案读出来的项目信息 |
+| `ctx.projectFile` | 版本号所在文件（绝对路径），`''` 表示不知道 |
+| `ctx.lang` | `{ id, title, short, color, profile }`，命中的语言档案；没命中是 `null` |
+| `ctx.pkg` | 解析后的 `package.json`；**非 Node 项目是 `null`，用之前必须判空** |
 | `ctx.git` | `{ isRepo, github: {owner,repo,slug}, branch, defaultBranch, dirty, dirtyCount, upstream, ahead, behind, lastTag, topLevel, isRepoSelf }`；列表页做轻量探测时可能是 `null` |
 | `ctx.iconFile` | 自动找到的图标相对路径，没有则 `''` |
 | `ctx.env` | `{ node, platform }` |
@@ -66,11 +70,34 @@ export default {
 | `api.progress(percent, text)` | 更新这一步的进度 |
 | `api.link(url, label)` | 记一条结果链接，完成后展示 |
 | `api.exec(cmd, args, opts?)` | 跑子进程，输出实时进日志；返回 `{ code, stdout, stderr }` |
+| `api.runLine(line, opts?)` | 跑一整行命令（可以有 `&&`），输出实时进日志；默认超时 1 小时 |
+| `api.outDir` | 本次运行专属的临时产物目录（`.data/build/<运行 id>`），对应占位符 `{out}` |
 | `api.token(provider)` | 取凭据（自动发现，不落盘） |
 | `api.options` | 本目标已合并默认值的选项 |
 
 `run` 里可以用 `ctx` 在步骤之间传递中间产物（例：市场适配器把 YAML 放进
 `ctx.marketEntry` 给下一步用）。
+
+## 语言档案（打包方式从哪来）
+
+平台不写死任何语言的打包命令。`ctx.lang.profile` 是一份纯数据档案，里面有
+`detect`（怎么认出项目）、`version`（版本号写在哪）、`recipes`（打包方式）。
+
+```js
+recipes: [{
+  id: 'portable',
+  label: '便携版 zip（dotnet publish）',
+  when: { script: 'build' },          // 可选条件：script | file | pkgPath | none
+  commands: ['dotnet publish "..." -c Release -o "{out}"'],
+  artifacts: ['{out}/**/*'],          // 产物 glob，支持 ! 排除
+  archive: { name: '{name}-{version}.zip', dir: '{out}' },   // 可选：打包成 zip
+}]
+```
+
+适配器只负责"把用户选中的 recipe 变成步骤"：`resolveRecipes(profile, ctx)` 取可用项、
+`resolveRecipe(profile, ctx, id)` 取单个、`resolveRecipeCommands` / `resolveRecipeArtifacts`
+做占位符展开、`conditionHolds(when, dir, pkg)` 判条件、`createZip` 打 zip。
+`src/targets/github-release.js` 是唯一的参考实现。
 
 ## 新增一个平台的 6 步
 

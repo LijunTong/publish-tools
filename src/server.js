@@ -9,6 +9,7 @@ import { pickFolder } from './api/dialog.js';
 import { inspectProject } from './api/inspect.js';
 import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents } from './api/run.js';
 import { listHistory } from './api/history.js';
+import { listLanguagesPayload, saveLanguage, resetLanguage, toggleLanguage, testLanguage } from './api/languages.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -68,6 +69,23 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/inspect' && method === 'POST') {
     const body = await readJsonBody(req);
     return sendJson(res, 200, await inspectProject({ dir: str(body.dir, 1024), options: body.options || {} }));
+  }
+  if (pathname === '/api/languages' && method === 'GET') {
+    return sendJson(res, 200, listLanguagesPayload());
+  }
+  if (pathname === '/api/languages/save' && method === 'POST') {
+    const result = saveLanguage(await readJsonBody(req));
+    return sendJson(res, result.ok ? 200 : 400, result);
+  }
+  if (pathname === '/api/languages/reset' && method === 'POST') {
+    return sendJson(res, 200, resetLanguage(await readJsonBody(req)));
+  }
+  if (pathname === '/api/languages/toggle' && method === 'POST') {
+    return sendJson(res, 200, toggleLanguage(await readJsonBody(req)));
+  }
+  if (pathname === '/api/languages/test' && method === 'POST') {
+    const result = await testLanguage(await readJsonBody(req));
+    return sendJson(res, result.ok ? 200 : 400, result);
   }
   if (pathname === '/api/history' && method === 'GET') {
     return sendJson(res, 200, await listHistory());

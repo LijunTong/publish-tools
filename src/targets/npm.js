@@ -35,7 +35,8 @@ const target = {
   requires: ['npm'],
 
   detect(ctx) {
-    const pkg = ctx.pkg || {};
+    if (!ctx.pkg) return { ok: false, reason: '不是 Node 项目（没有 package.json）' };
+    const pkg = ctx.pkg;
     if (pkg.private === true) return { ok: false, reason: 'package.json 标了 "private": true，不能发布' };
     if (!pkg.name || !pkg.version) return { ok: false, reason: 'package.json 缺少 name 或 version' };
     if (String(pkg.name).startsWith('@') && !pkg.publishConfig) {
