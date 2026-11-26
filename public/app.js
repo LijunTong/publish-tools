@@ -424,7 +424,11 @@ function renderPanel() {
   const cardsHtml = info.targets.map((card) => targetCard(card)).join('');
 
   const summaryBits = [];
-  summaryBits.push(selectedTargets.length ? `${selectedTargets.length} 个平台` : '还没有勾选平台');
+  const platformCount = selectedTargets.filter((t) => t.id !== 'build').length;
+  const onlyBuild = selectedTargets.length === 1 && selectedTargets[0].id === 'build';
+  if (!selectedTargets.length) summaryBits.push('还没有勾选');
+  else if (onlyBuild) summaryBits.push('只打包');
+  else summaryBits.push(platformCount > 1 ? `打包 + ${platformCount} 个平台` : (selectedTargets.some((t) => t.id === 'build') ? '打包 + 1 个平台' : '1 个平台'));
   if (bump !== 'none') summaryBits.push(`版本 → ${targetVersion}`);
   const willDo = selectedTargets.map((t) => t.title).join(' · ');
 
@@ -434,18 +438,18 @@ function renderPanel() {
     <div class="action-bar">
       <div class="action-summary">
         <strong>${esc(summaryBits.join(' · '))}</strong>
-        <span>${esc(willDo || '勾选上面的平台后开始发布')}</span>
+        <span>${esc(willDo || '勾选上面的卡片后开始')}</span>
       </div>
       <div class="action-buttons">
         ${blocked.length ? `<button class="btn btn-ghost" disabled title="${esc(blocked.map((t) => t.title).join('、'))} 有阻塞项">有阻塞项</button>` : ''}
         <button class="btn btn-primary" data-act="start" ${selectedTargets.length && !blocked.length ? '' : 'disabled'}>
-          开始发布 ${ICONS.arrow}
+          ${onlyBuild ? '开始打包' : '开始发布'} ${ICONS.arrow}
         </button>
       </div>
     </div>`;
 
   const panelEl = $('#panel');
-  panelEl.innerHTML = `<div class="panel-inner">${headHtml}${bumpHtml}<div class="section-label">发布到</div>${cardsHtml}${actionHtml}</div>`;
+  panelEl.innerHTML = `<div class="panel-inner">${headHtml}${bumpHtml}<div class="section-label">打包与发布</div>${cardsHtml}${actionHtml}</div>`;
 }
 
 function fieldControl(targetId, field) {
