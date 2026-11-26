@@ -3,7 +3,7 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR } from './paths.js';
 import { createZip } from './zip.js';
-import { conditionHolds, defaultVars, expandPlaceholders, resolveRecipeArtifacts } from './languages.js';
+import { conditionHolds, defaultVars, expandPlaceholders, resolveArtifactCandidates } from './languages.js';
 
 /**
  * 打包与发布的分界线：打包产物 + manifest 落在这里，发布平台只读 manifest。
@@ -102,7 +102,14 @@ export async function collectArtifacts(recipe, ctx, { outDir, log } = {}) {
   }
 
   if (recipe?.artifacts?.length) {
-    const found = await resolveRecipeArtifacts(recipe, ctx, vars);
+    const { files: found, dropped } = await resolveArtifactCandidates(recipe, ctx, vars);
+    if (dropped.length) {
+      const names = dropped.slice(0, 3).map((file) => path.basename(file)).join('、');
+      log?.(
+        `跳过 ${dropped.length} 个不是 ${vars.version || '当前'} 版本的旧产物：${names}${dropped.length > 3 ? ' 等' : ''}`,
+        'warn',
+      );
+    }
     const zipKey = zipPath ? zipPath.toLowerCase() : '';
     for (const file of found) {
       // zip 自己不该被当成产物再列一遍

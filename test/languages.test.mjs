@@ -243,3 +243,51 @@ test('inferArtifacts：从命令文本猜产物', async () => {
   // 猜不出来就空着，别乱给
   assert.deepEqual(inferArtifacts(['echo hello']).patterns, []);
 });
+
+test('产物按版本过滤：旧安装包不会被当成本次产物', async () => {
+  const { filterArtifactsByVersion, versionTokensOf } = await import('../src/lib/languages.js');
+  const files = [
+    'release/Something-Setup-1.0.0.exe',
+    'release/Something-Setup-1.0.3.exe',
+    'release/Something-Setup-1.0.4.exe',
+    'release/Something-Setup-1.0.4.exe.blockmap',
+    'release/latest.yml',
+  ];
+  const { files: kept, dropped } = filterArtifactsByVersion(files, '1.0.4');
+  assert.deepEqual(kept, [
+    'release/Something-Setup-1.0.4.exe',
+    'release/Something-Setup-1.0.4.exe.blockmap',
+    'release/latest.yml',
+  ]);
+  assert.deepEqual(dropped, ['release/Something-Setup-1.0.0.exe', 'release/Something-Setup-1.0.3.exe']);
+  assert.deepEqual(versionTokensOf('Something-Setup-1.0.4.exe'), ['1.0.4']);
+  // 版本号写法完全对不上时不过滤，免得把产物全清空
+  assert.deepEqual(filterArtifactsByVersion(files, '9.9.9').files, files);
+  assert.deepEqual(filterArtifactsByVersion(files, '').files, files);
+});
+
+test('electron 打包方式的产物 glob 带版本号占位符', async () => {
+  const profile = BUILTIN.find((item) => item.id === 'node');
+  const electron = profile.recipes.find((item) => item.id === 'electron');
+  assert.ok(electron.artifacts.some((pattern) => pattern.includes('{version}')));
+  assert.ok(!electron.artifacts.includes('{pkgBuildOutput}/*.exe'));
+});
+
+test('resolveArtifactCandidates：只留下当前版本的文件', async () => {
+  const { resolveArtifactCandidates } = await import('../src/lib/languages.js');
+  const dir = await tempDir();
+  try {
+    const release = path.join(dir, 'release');
+    await mkdir(release, { recursive: true });
+    for (const name of ['App-Setup-1.0.2.exe', 'App-Setup-1.0.3.exe', 'latest.yml']) {
+      await writeFile(path.join(release, name), 'x');
+    }
+    const recipe = { artifacts: ['{out}/*.exe', '{out}/latest.yml'] };
+    const vars = { out: release, version: '1.0.3' };
+    const { files, dropped } = await resolveArtifactCandidates(recipe, { dir }, vars);
+    assert.deepEqual(files.map((file) => path.basename(file)), ['App-Setup-1.0.3.exe', 'latest.yml']);
+    assert.deepEqual(dropped.map((file) => path.basename(file)), ['App-Setup-1.0.2.exe']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

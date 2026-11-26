@@ -40,7 +40,11 @@ export const BUILTIN = [
           { run: 'npm run build', when: { script: 'build' } },
           'npx electron-builder --win nsis --publish never --config.npmRebuild=false',
         ],
-        artifacts: ['{pkgBuildOutput}/*.exe', '{pkgBuildOutput}/latest.yml', '{pkgBuildOutput}/*.blockmap'],
+        artifacts: [
+          '{pkgBuildOutput}/*-{version}.exe',
+          '{pkgBuildOutput}/*-{version}.exe.blockmap',
+          '{pkgBuildOutput}/latest.yml',
+        ],
       },
       {
         id: 'npm-build',
@@ -767,12 +771,55 @@ export async function resolveRecipeCommands(recipe, ctx, vars) {
   return out;
 }
 
-/** 展开产物 glob（不存在的按空处理） */
-export async function resolveRecipeArtifacts(recipe, ctx, vars) {
+/**
+ * 文件名里带的版本号（1.2 / 1.2.3 / 1.2.3.4）。
+ *
+ * 用它把上一次打包留下的旧安装包挑出去：electron-builder 的 release/ 目录
+ * 会一直攒着历史版本，只按 *.exe 匹配就会把 1.0.0~1.0.4 全当成本次产物。
+ */
+const VERSION_TOKEN = /(?:^|[^\d.])(\d+\.\d+(?:\.\d+){0,3})(?!\d)/g;
+
+export function versionTokensOf(file) {
+  const tokens = [];
+  for (const match of path.basename(String(file || '')).matchAll(VERSION_TOKEN)) tokens.push(match[1]);
+  return tokens;
+}
+
+/**
+ * 产物按版本过滤：
+ * - 一个文件里没有版本号（latest.yml、通用名字）→ 保留；
+ * - 文件里带着当前版本 → 保留；
+ * - 文件里只有别的版本号 → 丢掉（那是以前打出来的东西）。
+ * 一个「当前版本」的都没匹配上时不过滤，免得版本号写法不一致时把产物全清空。
+ */
+export function filterArtifactsByVersion(files, version) {
+  const list = Array.isArray(files) ? files : [];
+  const current = String(version || '').trim();
+  if (!current || !list.length) return { files: list, dropped: [] };
+  const tokens = new Map(list.map((file) => [file, versionTokensOf(file)]));
+  if (![...tokens.values()].some((items) => items.includes(current))) return { files: list, dropped: [] };
+
+  const filesKept = [];
+  const dropped = [];
+  for (const file of list) {
+    const items = tokens.get(file) || [];
+    if (!items.length || items.includes(current)) filesKept.push(file);
+    else dropped.push(file);
+  }
+  return { files: filesKept, dropped };
+}
+
+/** 展开产物 glob（不存在的按空处理），并按当前版本把旧产物滤掉 */
+export async function resolveArtifactCandidates(recipe, ctx, vars) {
   const patterns = (recipe?.artifacts || []).map((pattern) => expandPlaceholders(pattern, vars));
-  if (!patterns.length) return [];
+  if (!patterns.length) return { files: [], dropped: [] };
   const found = await expandGlobs(ctx.dir, patterns, { maxDepth: 6 });
-  return [...new Set(found)].sort();
+  return filterArtifactsByVersion([...new Set(found)].sort(), vars?.version);
+}
+
+export async function resolveRecipeArtifacts(recipe, ctx, vars) {
+  const { files } = await resolveArtifactCandidates(recipe, ctx, vars);
+  return files;
 }
 
 /** 选中的打包方式（条件不成立的 recipe 不进候选） */
