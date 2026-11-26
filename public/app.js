@@ -168,7 +168,7 @@ async function boot() {
   // 地址栏带 ?lang=1 打开语言档案，?lang=<id> 直接编辑那个档案
   // ?browse=1 / ?browse=<dir>：直接打开目录浏览器（截图与深链都用得上）
   const browseParam = new URLSearchParams(location.search).get('browse');
-  if (browseParam) addRootFlow(browseParam === '1' ? '' : browseParam);
+  if (browseParam) openProjectFlow(browseParam === '1' ? '' : browseParam);
 
   const langParam = new URLSearchParams(location.search).get('lang');
   if (langParam) {
@@ -186,11 +186,15 @@ async function boot() {
   }
 
   // 地址栏带 ?dir=<项目目录> 时直接选中它（可以收藏成「发布这个项目」的快捷方式）
+  // ?script=1 配合 ?dir= 用：直接打开那个项目的打包脚本弹窗（截图与深链都用得上）
   const wanted = new URLSearchParams(location.search).get('dir');
   if (wanted) {
     const hit = state.boot.projects.find((p) => samePath(p.dir, wanted));
     if (hit) {
-      selectProject(hit.dir);
+      await selectProject(hit.dir);
+      if (new URLSearchParams(location.search).get('script') === '1') {
+        await openScriptEditor().catch((err) => toast(err.message, true));
+      }
       return;
     }
   }
@@ -198,8 +202,14 @@ async function boot() {
   const last = localStorage.getItem('publish-tools:last-project') || '';
   const { projects } = state.boot;
   const pick = projects.find((p) => p.dir === last) || projects[0];
-  if (pick) selectProject(pick.dir);
-  else renderPanel();
+  if (pick) {
+    await selectProject(pick.dir);
+    if (new URLSearchParams(location.search).get('script') === '1') {
+      await openScriptEditor().catch((err) => toast(err.message, true));
+    }
+  } else {
+    renderPanel();
+  }
 }
 
 function buildRecentSlot() {
@@ -215,9 +225,9 @@ function buildRecentSlot() {
 function renderTopbar() {
   const data = state.boot;
   if (!data) return;
-  const activeRoot = data.settings.activeRoot || '';
-  $('#root-label').textContent = activeRoot ? activeRoot.replace(/^.*[\\/]/, '') || activeRoot : '选择目录';
-  $('#root-btn').title = activeRoot || '选择扫描目录';
+  // 不再扫描整棵目录树：这里只负责「打开项目」
+  $('#root-label').textContent = '打开项目';
+  $('#root-btn').title = '从磁盘里挑一个项目目录';
 
   const gh = data.credentials?.github || {};
   const npm = data.credentials?.npm || {};
@@ -241,29 +251,20 @@ function renderProjects() {
   const list = $('#project-list');
   if (!list) return;
   const data = state.boot;
-  const root = data?.root || {};
   if (!data) return;
 
-  if (!data.settings.roots.length) {
+  const all = data.projects || [];
+  if (!all.length) {
     list.innerHTML = `<div class="empty" style="min-height:200px">
       <div class="empty-icon">${ICONS.folder}</div>
-      <h2>还没有扫描目录</h2>
-      <p>添加一个放项目的文件夹，比如 E:\\AIAgentWorkspace\\Project</p>
-    </div>`;
-    return;
-  }
-
-  if (root.ok === false) {
-    list.innerHTML = `<div class="empty" style="min-height:200px">
-      <div class="empty-icon">${ICONS.folder}</div>
-      <h2>目录读不到</h2>
-      <p>${esc(root.error || '路径不可访问')}</p>
+      <h2>还没有打开项目</h2>
+      <p>点右上角「打开项目」，挑一个项目目录（比如 E:\\AIAgentWorkspace\\Project\\Something）</p>
     </div>`;
     return;
   }
 
   const keyword = state.filter.trim().toLowerCase();
-  const items = (data.projects || []).filter((item) => {
+  const items = all.filter((item) => {
     if (!keyword) return true;
     return (
       String(item.name).toLowerCase().includes(keyword) ||
@@ -275,8 +276,8 @@ function renderProjects() {
   if (!items.length) {
     list.innerHTML = `<div class="empty" style="min-height:200px">
       <div class="empty-icon">${ICONS.folder}</div>
-      <h2>${keyword ? '没有匹配的项目' : '这个目录下没有项目'}</h2>
-      <p>${keyword ? '换个关键词试试' : '项目要能命中某种语言规则（比如 package.json / *.csproj / pom.xml）；也可以在右上角「语言」里加规则'}</p>
+      <h2>没有匹配的项目</h2>
+      <p>换个关键词试试</p>
     </div>`;
     return;
   }
@@ -296,10 +297,11 @@ function renderProjects() {
           </span>
         </span>
         <span class="badge-dots">
-          <i class="badge-dot ${badges.has('market') ? 'on' : ''}" title="Market"></i>
+          <i class="badge-dot ${badges.has('build') ? 'on' : ''}" title="打包"></i>
           <i class="badge-dot ${badges.has('npm') ? 'on' : ''}" title="npm"></i>
           <i class="badge-dot ${badges.has('github-release') ? 'on release' : ''}" title="Release"></i>
         </span>
+        <span class="project-close" data-close-project="${esc(item.dir)}" title="从列表里拿掉">×</span>
       </button>`;
     })
     .join('');
@@ -504,6 +506,13 @@ function targetCard(card) {
   const on = state.sel.targets.has(card.id);
   const unavailable = !card.detect?.ok;
   const icon = ICONS[card.id] || ICONS.npm;
+  // 「打包」卡额外给一个入口：这个项目自己的打包脚本（不改语言档案，只影响这个目录）
+  const scriptBtn =
+    card.id === 'build'
+      ? `<button class="card-script" data-card-script="1" title="给这个项目单独写打包命令">${
+          state.inspect?.project?.script ? '改脚本' : '编辑脚本'
+        }</button>`
+      : '';
 
   const checks = (card.items || [])
     .map((item) => {
@@ -533,6 +542,7 @@ function targetCard(card) {
         <div class="target-title">${esc(card.title)}</div>
         <div class="target-blurb">${esc(card.blurb || '')}</div>
       </div>
+      ${scriptBtn}
       <button class="card-recheck" data-card-recheck="${esc(card.id)}" title="重新检测这张卡">${ICONS.refresh}</button>
       <label class="switch">
         <input type="checkbox" data-target="${esc(card.id)}" ${on ? 'checked' : ''} ${unavailable ? 'disabled' : ''}>
@@ -984,46 +994,9 @@ function closeModal() {
   modal.innerHTML = '';
 }
 
-function openRootModal() {
-  const data = state.boot;
-  const roots = data?.settings?.roots || [];
-  const active = data?.settings?.activeRoot || '';
-  const depth = data?.settings?.depth ?? 1;
-  const modal = $('#modal');
-  modal.innerHTML = `<div class="modal-card">
-    <div class="modal-head">
-      <div class="modal-title">扫描目录</div>
-      <button class="back-btn" data-close="1" title="关闭">×</button>
-    </div>
-    <div class="modal-body">
-      ${
-        roots.length
-          ? roots
-              .map(
-                (root) => `<div class="root-option${root === active ? ' on' : ''}" data-root="${esc(root)}">
-                  <div class="path" title="${esc(root)}">${esc(root)}</div>
-                  <svg class="tick" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 12 5 5L20 6"/></svg>
-                  <button class="mini-del" data-del="${esc(root)}" title="移除">×</button>
-                </div>`,
-              )
-              .join('')
-          : '<div class="empty" style="min-height:120px;padding:20px"><p>还没有目录，先添加一个</p></div>'
-      }
-      <div class="field" style="margin-top:14px">
-        <div class="field-label">扫描深度 <span class="field-hint">目录里还有一层子项目时选 2</span></div>
-        <select class="control" data-depth="1">
-          <option value="0" ${depth === 0 ? 'selected' : ''}>只看这一层</option>
-          <option value="1" ${depth === 1 ? 'selected' : ''}>含一层子目录（推荐）</option>
-          <option value="2" ${depth === 2 ? 'selected' : ''}>含两层子目录</option>
-        </select>
-      </div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn btn-ghost btn-sm" data-add="1">添加目录…</button>
-      <button class="btn btn-primary btn-sm" data-close="1">完成</button>
-    </div>
-  </div>`;
-  modal.hidden = false;
+// 「打开项目」直接进目录浏览器：没有扫描目录这一步了
+function openProjectPicker() {
+  openProjectFlow('');
 }
 
 function openCredsModal() {
@@ -1052,9 +1025,9 @@ function openCredsModal() {
   modal.hidden = false;
 }
 
-async function addRootFlow(startPath) {
+async function openProjectFlow(startPath) {
   try {
-    const start = startPath || state.boot?.settings?.activeRoot || '';
+    const start = startPath || state.boot?.settings?.projects?.[0] || state.browse?.path || '';
     state.browse = await api('/api/fs/browse?path=' + encodeURIComponent(start));
     renderBrowseModal();
   } catch (err) {
@@ -1099,7 +1072,7 @@ function renderBrowseModal() {
   const modal = $('#modal');
   modal.innerHTML = `<div class="modal-card">
     <div class="modal-head">
-      <div class="modal-title">添加扫描目录</div>
+      <div class="modal-title">打开项目</div>
       <button class="back-btn" data-close="1" title="关闭">×</button>
     </div>
     <div class="modal-body">
@@ -1115,11 +1088,13 @@ function renderBrowseModal() {
       </div>
       ${data.drives?.length > 1 ? `<div class="chip-row">${drives}</div>` : ''}
       <div class="dir-list">${rows || '<div class="empty" style="min-height:100px;padding:16px"><p>这里没有子目录，可以直接选这个目录</p></div>'}</div>
-      <div class="field-hint" style="margin-top:10px">${esc(data.path || '选一个盘')}${data.isProject ? ' · 这层就是项目目录' : ''}</div>
+      <div class="field-hint" style="margin-top:10px">${esc(data.path || '选一个盘')}${
+        data.isProject ? ' · 这层看起来就是项目目录' : ' · 点进项目目录，再按「打开这个项目」'
+      }</div>
     </div>
     <div class="modal-foot">
       <button class="btn btn-ghost btn-sm" data-close="1">取消</button>
-      <button class="btn btn-primary btn-sm" data-pick-dir="${esc(data.path || '')}" ${data.path ? '' : 'disabled'}>选这个目录</button>
+      <button class="btn btn-primary btn-sm" data-pick-project="${esc(data.path || '')}" ${data.path ? '' : 'disabled'}>打开这个项目</button>
     </div>
   </div>`;
   modal.hidden = false;
@@ -1375,7 +1350,7 @@ function renderLanguageEditor() {
 
       <div class="section-label" style="margin-top:18px">试一试</div>
       <div class="try-row">
-        <select id="lg-try-dir" class="control">${tryOptions || '<option value="">先把扫描目录配好</option>'}</select>
+        <select id="lg-try-dir" class="control">${tryOptions || '<option value="">先打开一个项目</option>'}</select>
         <button class="btn btn-ghost btn-sm" data-lang-try="1">用这个项目试</button>
       </div>
       <div id="lg-try-out" class="try-out" hidden></div>
@@ -1517,7 +1492,7 @@ async function tryLanguageDraft() {
   const out = $('#lg-try-out');
   const dir = $('#lg-try-dir')?.value || '';
   if (!dir) {
-    toast('先在右上角配好扫描目录，或直接选一个项目', true);
+    toast('先在右上角「打开项目」，或直接在左侧选一个项目', true);
     return;
   }
   const profile = collectLanguageEditor();
@@ -1563,6 +1538,12 @@ function bindEvents() {
   });
 
   $('#project-list').addEventListener('click', (event) => {
+    const close = event.target.closest('[data-close-project]');
+    if (close) {
+      event.stopPropagation();
+      closeProjectByDir(close.dataset.closeProject);
+      return;
+    }
     const button = event.target.closest('[data-dir]');
     if (button) selectProject(button.dataset.dir);
   });
@@ -1573,9 +1554,9 @@ function bindEvents() {
   });
 
   $('#lang-btn').addEventListener('click', () => openLanguagesModal().catch((err) => toast(err.message, true)));
-  $('#root-btn').addEventListener('click', () => openRootModal());
+  $('#root-btn').addEventListener('click', () => openProjectPicker());
   $('#creds-btn').addEventListener('click', () => openCredsModal());
-  $('#add-root').addEventListener('click', () => addRootFlow());
+  $('#add-root').addEventListener('click', () => openProjectPicker());
   $('#refresh-btn').addEventListener('click', async (event) => {
     const button = event.currentTarget;
     button.classList.add('spin');
@@ -1597,6 +1578,10 @@ function bindEvents() {
     if (bumpBtn) {
       state.sel.bump = bumpBtn.dataset.bump;
       renderPanel();
+      return;
+    }
+    if (event.target.closest('[data-card-script]')) {
+      openScriptEditor().catch((err) => toast(err.message, true));
       return;
     }
     const cardRecheck = event.target.closest('[data-card-recheck]');
@@ -1671,39 +1656,24 @@ function bindEvents() {
       closeModal();
       return;
     }
-    const rootOption = event.target.closest('[data-root]');
-    if (rootOption) {
-      const target = rootOption.dataset.root;
-      finishRootChange(target);
-      return;
-    }
-    const del = event.target.closest('[data-del]');
-    if (del) {
-      event.stopPropagation();
-      applySettings({ removeRoot: del.dataset.del })
-        .then(() => openRootModal())
-        .catch((err) => toast(err.message, true));
-      return;
-    }
     const nav = event.target.closest('[data-nav]');
     if (nav) {
-      addRootFlow(nav.dataset.nav);
+      openProjectFlow(nav.dataset.nav);
       return;
     }
-    const pickDir = event.target.closest('[data-pick-dir]');
-    if (pickDir) {
-      const dir = pickDir.dataset.pickDir;
+    const pickProject = event.target.closest('[data-pick-project]');
+    if (pickProject) {
+      const dir = pickProject.dataset.pickProject;
       if (!dir) return;
-      applySettings({ addRoot: dir })
-        .then(() => {
-          toast(`已加入 ${dir}`);
-          openRootModal();
-        })
-        .catch((err) => toast(err.message, true));
+      openProjectFromPicker(dir).catch((err) => toast(err.message, true));
       return;
     }
-    if (event.target.closest('[data-add]')) {
-      addRootFlow();
+    if (event.target.closest('[data-script-save]')) {
+      saveScriptDraft().catch((err) => toast(err.message, true));
+      return;
+    }
+    if (event.target.closest('[data-script-del]')) {
+      saveScriptDraft({ remove: true }).catch((err) => toast(err.message, true));
       return;
     }
     const editLang = event.target.closest('[data-lang-edit]');
@@ -1786,11 +1756,18 @@ function bindEvents() {
       syncEditorFields();
       return;
     }
-    const depth = event.target.closest('[data-depth]');
-    if (!depth) return;
-    applySettings({ depth: Number(depth.value) })
-      .then(() => openRootModal())
-      .catch((err) => toast(err.message, true));
+  });
+
+  modal.addEventListener('input', (event) => {
+    if (['sc-cmd', 'sc-art', 'sc-zip-name', 'sc-zip-dir'].includes(event.target.id)) scheduleScriptPreview();
+  });
+
+  modal.addEventListener('change', (event) => {
+    if (event.target.id === 'sc-zip') {
+      const fields = $('#sc-zip-fields');
+      if (fields) fields.hidden = !event.target.checked;
+      scheduleScriptPreview();
+    }
   });
 
   document.addEventListener('keydown', (event) => {
@@ -1802,21 +1779,220 @@ function bindEvents() {
   });
 }
 
-async function finishRootChange(root) {
+/* ------------------------------ 项目打包脚本 ------------------------------ */
+// 只影响这一个目录：存进 settings.projectScripts，跑的时候排在语言档案的前面
+let scriptDir = '';
+let scriptTimer = null;
+
+async function openScriptEditor() {
+  const info = state.inspect;
+  if (!info) return;
+  const recipe = state.sel.options?.build?.recipe || '';
+  let data;
   try {
-    await applySettings({ activeRoot: root });
-    closeModal();
-    state.filter = '';
-    state.selected = '';
-    state.inspect = null;
-    const { projects } = state.boot;
-    const last = localStorage.getItem('publish-tools:last-project');
-    const pick = projects.find((item) => item.dir === last) || projects[0];
-    if (pick) selectProject(pick.dir);
-    else renderPanel();
+    data = await api(
+      `/api/projects/script?dir=${encodeURIComponent(info.project.dir)}&recipe=${encodeURIComponent(recipe)}`,
+    );
+  } catch (err) {
+    toast(err.message, true);
+    return;
+  }
+  scriptDir = data.dir;
+  state.scriptData = data;
+  renderScriptEditor();
+  refreshScriptPreview();
+}
+
+function renderScriptEditor() {
+  const data = state.scriptData || {};
+  const script = data.script || null;
+  const suggested = data.suggested || null;
+  const commands = script?.commands?.length ? script.commands : suggested?.commands || [];
+  const artifacts = script?.artifacts?.length ? script.artifacts : suggested?.artifacts || [];
+  const archive = script?.archive || null;
+  const modal = $('#modal');
+  modal.innerHTML = `<div class="modal-card wide">
+    <div class="modal-head">
+      <div class="modal-title">编辑打包脚本 · ${esc(data.name || '这个项目')}</div>
+      <button class="back-btn" data-close="1" title="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <p class="modal-sub">只对这个项目生效，不改语言档案${
+        data.language ? `（「${esc(data.language.title)}」档案照旧）` : ''
+      }。占位符：<code>{dir}</code> <code>{name}</code> <code>{version}</code> <code>{project}</code> <code>{out}</code>，<code>{out}</code> 是平台的产物目录。</p>
+      <div class="field">
+        <div class="field-label">打包命令 <span class="field-hint">一行一条，按顺序执行；# 开头的行会跳过</span></div>
+        <textarea id="sc-cmd" class="control code" rows="6" spellcheck="false" placeholder='dotnet publish "{project}" -c Release -o "{out}"'>${esc(commands.join('\n'))}</textarea>
+      </div>
+      <div class="field">
+        <div class="field-label">产物 <span class="field-hint">一行一个路径或 glob（支持 * 和 **，! 开头是排除）；留空就按命令自动猜</span></div>
+        <textarea id="sc-art" class="control code" rows="3" spellcheck="false" placeholder="{out}/**/*">${esc(artifacts.join('\n'))}</textarea>
+      </div>
+      <div class="field-row">
+        <div>
+          <div class="field-label" style="margin:0">压成一个 zip</div>
+          <div class="field-hint">没有现成安装包、想整目录上传时用</div>
+        </div>
+        <label class="switch"><input type="checkbox" id="sc-zip" ${archive ? 'checked' : ''}><span></span></label>
+      </div>
+      <div id="sc-zip-fields" class="edit-grid-two" ${archive ? '' : 'hidden'}>
+        <div class="field">
+          <div class="field-label">zip 文件名</div>
+          <input id="sc-zip-name" class="control" value="${esc(archive?.name || '{name}-{version}.zip')}" />
+        </div>
+        <div class="field">
+          <div class="field-label">压缩哪个目录</div>
+          <input id="sc-zip-dir" class="control" value="${esc(archive?.dir || '{out}')}" />
+        </div>
+      </div>
+      <div class="section-label" style="margin:20px 0 8px">实时预览</div>
+      <div class="script-preview" id="sc-preview"><p class="preview-empty">算一下…</p></div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost btn-sm" data-script-del="1">删掉这个项目的脚本</button>
+      <span style="flex:1"></span>
+      <button class="btn btn-ghost btn-sm" data-close="1">取消</button>
+      <button class="btn btn-primary btn-sm" data-script-save="1">保存脚本</button>
+    </div>
+  </div>`;
+  modal.hidden = false;
+}
+
+function collectScript() {
+  const lines = (value) =>
+    String(value || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'));
+  const commands = lines($('#sc-cmd')?.value);
+  const artifacts = lines($('#sc-art')?.value);
+  const zipOn = $('#sc-zip')?.checked;
+  const archive = zipOn
+    ? {
+        name: ($('#sc-zip-name')?.value || '').trim() || '{name}-{version}.zip',
+        dir: ($('#sc-zip-dir')?.value || '').trim() || '{out}',
+      }
+    : null;
+  if (!commands.length && !artifacts.length && !archive) return null;
+  return { commands, artifacts, archive };
+}
+
+function scheduleScriptPreview() {
+  clearTimeout(scriptTimer);
+  scriptTimer = setTimeout(() => refreshScriptPreview().catch(() => {}), 350);
+}
+
+async function refreshScriptPreview() {
+  const box = $('#sc-preview');
+  if (!box || !scriptDir) return;
+  let res;
+  try {
+    res = await api('/api/build/preview', { method: 'POST', body: { dir: scriptDir, script: collectScript() } });
+  } catch (err) {
+    box.innerHTML = `<p class="preview-empty">算不出来：${esc(err.message)}</p>`;
+    return;
+  }
+  renderScriptPreview(res);
+}
+
+function relTo(dir, file) {
+  const norm = (value) => String(value || '').replace(/\\/g, '/');
+  const base = norm(dir).replace(/\/$/, '');
+  const target = norm(file);
+  return target.startsWith(base + '/') ? target.slice(base.length + 1) : target;
+}
+
+function humanSize(bytes) {
+  const value = Number(bytes) || 0;
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(0)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function renderScriptPreview(res) {
+  const box = $('#sc-preview');
+  if (!box || !res) return;
+  const cmds = res.commands?.length
+    ? res.commands
+        .map(
+          (item) => `<div class="preview-cmd">
+            <span class="preview-step">$</span>
+            <span class="preview-line">${esc(item.expanded || item.raw)}</span>
+            ${item.note ? `<span class="preview-note">${esc(item.note)}</span>` : ''}
+          </div>`,
+        )
+        .join('')
+    : '<p class="preview-empty">还没有命令</p>';
+  const inferred = res.inferred?.length
+    ? res.inferred.map((item) => `<span class="chip-btn on">${esc(item)}</span>`).join('')
+    : '<span class="preview-note">没猜出来，建议在「产物」里手写一条</span>';
+  const existing = res.existing?.length
+    ? res.existing
+        .map(
+          (file) => `<div class="preview-file"><span>${esc(relTo(res.dir, file.path))}</span><span class="preview-size">${humanSize(file.size)}</span></div>`,
+        )
+        .join('')
+    : '<p class="preview-empty">磁盘上还没有：要跑完打包命令才会出现</p>';
+
+  box.innerHTML = `
+    <div class="preview-block"><div class="preview-label">会执行的命令</div>${cmds}</div>
+    <div class="preview-block"><div class="preview-label">推断的产物</div><div class="chip-row">${inferred}</div></div>
+    <div class="preview-block"><div class="preview-label">现在磁盘上已经有的（${res.existing?.length || 0}）</div>${existing}</div>
+    <div class="preview-out">产物目录 <code>${esc(res.out)}</code>　版本 <code>${esc(res.vars?.version || '—')}</code>　名字 <code>${esc(res.vars?.name || '')}</code></div>`;
+}
+
+async function saveScriptDraft(options = {}) {
+  if (!scriptDir) return;
+  const script = options.remove ? null : collectScript();
+  const res = await api('/api/projects/script', { method: 'POST', body: { dir: scriptDir, script } });
+  closeModal();
+  state.boot = res.state;
+  if (res.inspect) {
+    state.inspect = res.inspect;
+    const enabled = new Set(res.inspect.targets.filter((card) => card.enabled).map((card) => card.id));
+    const opts = {};
+    for (const card of res.inspect.targets) opts[card.id] = { ...(card.options || {}) };
+    state.sel = { bump: res.inspect.bump?.value || 'none', targets: enabled, options: opts, manualOff: new Set() };
+  }
+  renderTopbar();
+  renderProjects();
+  renderRecent();
+  renderPanel();
+  toast(res.script ? '这个项目的打包脚本已保存' : '已经删掉脚本，回到语言档案');
+}
+
+async function closeProjectByDir(dir) {
+  try {
+    const res = await api('/api/projects/close', { method: 'POST', body: { dir } });
+    state.boot = res.state;
+    if (samePath(state.selected, dir)) {
+      state.selected = '';
+      state.inspect = null;
+      const next = state.boot.projects?.[0];
+      renderTopbar();
+      renderProjects();
+      renderRecent();
+      if (next) selectProject(next.dir);
+      else renderPanel();
+    } else {
+      renderTopbar();
+      renderProjects();
+      renderRecent();
+    }
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+async function openProjectFromPicker(dir) {
+  const res = await api('/api/projects/open', { method: 'POST', body: { dir } });
+  state.boot = res.state;
+  closeModal();
+  renderTopbar();
+  renderProjects();
+  renderRecent();
+  selectProject(res.dir);
+  toast(res.already ? '这个项目已经在列表里' : `已打开 ${res.project?.displayName || res.project?.name || dir}`);
 }
 
 bindEvents();

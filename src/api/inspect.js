@@ -101,6 +101,8 @@ export async function inspectProject({ dir, options } = {}) {
       language: ctx.lang ? { id: ctx.lang.id, title: ctx.lang.title, short: ctx.lang.short, color: ctx.lang.color } : null,
       versionFile: ctx.info?.file ? path.relative(ctx.dir, ctx.info.file) || path.basename(ctx.info.file) : '',
       versionSource: ctx.lang?.profile?.version?.source || 'none',
+      // 这个项目自己的打包脚本（有的话「打包」卡上会显示「编辑脚本」入口）
+      script: ctx.script || null,
     },
     git: ctx.git
       ? {

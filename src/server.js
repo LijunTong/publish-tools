@@ -6,6 +6,7 @@ import { sendJson, readJsonBody, sendText, str } from './lib/http.js';
 import { getState } from './api/state.js';
 import { patchSettings } from './api/settings.js';
 import { browseDirs } from './api/browse.js';
+import { openProject, closeProject, readProjectScript, saveProjectScript, previewProjectScript } from './api/projects.js';
 import { inspectProject } from './api/inspect.js';
 import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents } from './api/run.js';
 import { listHistory } from './api/history.js';
@@ -65,6 +66,21 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/api/fs/browse' && method === 'GET') {
     return sendJson(res, 200, browseDirs(url.searchParams.get('path') || ''));
+  }
+  if (pathname === '/api/projects/open' && method === 'POST') {
+    return sendJson(res, 200, await openProject(await readJsonBody(req)));
+  }
+  if (pathname === '/api/projects/close' && method === 'POST') {
+    return sendJson(res, 200, await closeProject(await readJsonBody(req)));
+  }
+  if (pathname === '/api/projects/script' && method === 'GET') {
+    return sendJson(res, 200, await readProjectScript({ dir: url.searchParams.get('dir') || '', recipeId: url.searchParams.get('recipe') || '' }));
+  }
+  if (pathname === '/api/projects/script' && method === 'POST') {
+    return sendJson(res, 200, await saveProjectScript(await readJsonBody(req)));
+  }
+  if (pathname === '/api/build/preview' && method === 'POST') {
+    return sendJson(res, 200, await previewProjectScript(await readJsonBody(req)));
   }
   if (pathname === '/api/inspect' && method === 'POST') {
     const body = await readJsonBody(req);

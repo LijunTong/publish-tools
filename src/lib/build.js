@@ -93,7 +93,8 @@ export async function collectArtifacts(recipe, ctx, { outDir, log } = {}) {
     const res = await createZip({
       zipPath,
       dir: sourceDir,
-      exclude: recipe.archive.exclude || [],
+      // 压缩目录里可能含着 zip 自己（archive.dir 就是 {out} 时），顺手排除掉
+      exclude: [...(recipe.archive.exclude || []), path.basename(zipPath)],
       onLine: (line) => log?.(line, 'out'),
     });
     if (res.code !== 0) throw new Error(`打 zip 失败（退出码 ${res.code}）`);
@@ -102,7 +103,12 @@ export async function collectArtifacts(recipe, ctx, { outDir, log } = {}) {
 
   if (recipe?.artifacts?.length) {
     const found = await resolveRecipeArtifacts(recipe, ctx, vars);
-    for (const file of found) if (!files.includes(file)) files.push(file);
+    const zipKey = zipPath ? zipPath.toLowerCase() : '';
+    for (const file of found) {
+      // zip 自己不该被当成产物再列一遍
+      if (zipKey && file.toLowerCase() === zipKey) continue;
+      if (!files.includes(file)) files.push(file);
+    }
   }
 
   return { files: existingFiles(files), zipPath, outDir };

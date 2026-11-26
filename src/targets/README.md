@@ -97,6 +97,24 @@ export default {
 
 注册表顺序就是执行顺序，`build` 必须排在所有发布平台前面。
 
+## 项目自己的打包脚本（覆盖档案）
+
+语言档案是「这类项目一般怎么打包」，单个项目经常不一样，所以 `settings.projectScripts`
+里可以给某个目录单独存一份脚本，形状和 recipe 的后半段一致：
+
+```js
+{ commands: ['dotnet publish "{project}" -c Release -o "{out}"'],
+  artifacts: ['{out}/**/*'],
+  archive: { name: '{name}-{version}.zip', dir: '{out}' } }
+```
+
+- `buildContext(dir)` 会把它读成 `ctx.script`（没有就是 `null`）。
+- `src/targets/build.js` 的 `pickRecipes(ctx)` 把 `scriptRecipe(ctx.script, ctx)` 排在
+  `resolveRecipes(ctx.lang.profile)` 前面 —— 有脚本时默认就用它，档案里的打包方式仍在
+  下拉里，可以切回去。
+- 界面上的「编辑脚本」弹窗调 `POST /api/build/preview`：只做占位符展开和 glob 匹配，
+  **不执行命令**，所以能实时显示「会跑哪些命令 / 产物落在哪 / 磁盘上已经有什么」。
+
 ## 语言档案（打包方式从哪来）
 
 平台不写死任何语言的打包命令。`ctx.lang.profile` 是一份纯数据档案，里面有

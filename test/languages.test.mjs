@@ -233,3 +233,13 @@ test('recipe：没有 build 字段时 electron 方式不可选，只剩 npm-buil
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('inferArtifacts：从命令文本猜产物', async () => {
+  const { inferArtifacts } = await import('../src/lib/languages.js');
+  assert.deepEqual(inferArtifacts(['dotnet publish -c Release -o "{out}"']).patterns, ['{out}/**/*']);
+  assert.deepEqual(inferArtifacts(['npm pack --pack-destination "{out}"']).patterns, ['{out}/*', '{out}/*.tgz']);
+  assert.deepEqual(inferArtifacts(['cargo build --release']).patterns, ['target/release/*']);
+  assert.deepEqual(inferArtifacts(['go build -o "{out}/app.exe" .']).patterns, ['{out}/app.exe']);
+  // 猜不出来就空着，别乱给
+  assert.deepEqual(inferArtifacts(['echo hello']).patterns, []);
+});

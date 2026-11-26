@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { humanDuration } from '../lib/proc.js';
 import { buildDirFor, collectArtifacts, existingFiles, readManifest, runCommandStep, writeManifest } from '../lib/build.js';
-import { defaultVars, expandPlaceholders, resolveRecipe, resolveRecipeArtifacts, resolveRecipes } from '../lib/languages.js';
+import { defaultVars, expandPlaceholders, resolveRecipe, resolveRecipeArtifacts, resolveRecipes, scriptRecipe } from '../lib/languages.js';
 import { withDefaults } from './index.js';
 
 /**
@@ -20,8 +20,15 @@ function recipeLabel(recipe) {
   return recipe?.label || recipe?.id || '打包';
 }
 
+/** 项目自己的脚本排在最前（默认就选它），后面才是语言档案里的打包方式 */
 async function pickRecipes(ctx) {
-  return resolveRecipes(ctx.lang?.profile, ctx);
+  const own = scriptRecipe(ctx.script, ctx);
+  const fromProfile = await resolveRecipes(ctx.lang?.profile, ctx);
+  return own ? [own, ...fromProfile] : fromProfile;
+}
+
+function hasOwnScript(ctx) {
+  return Boolean(ctx.script && (ctx.script.commands?.length || ctx.script.artifacts?.length || ctx.script.archive));
 }
 
 export default {
@@ -32,9 +39,17 @@ export default {
 
   detect(ctx) {
     const profile = ctx.lang?.profile;
-    if (!profile) return { ok: false, reason: '没有匹配到语言档案，不知道该怎么打包' };
-    if (!profile.recipes?.length) return { ok: false, reason: `「${profile.title}」档案还没有打包方式，去右上角「语言」里加一条` };
-    return { ok: true };
+    const own = hasOwnScript(ctx);
+    if (!profile && !own) {
+      return { ok: false, reason: '没有匹配到语言档案，也不知道怎么打包：点这张卡右上角的「编辑脚本」给这个项目写一条命令' };
+    }
+    if (!own && !profile.recipes?.length) {
+      return {
+        ok: false,
+        reason: `「${profile.title}」档案还没有打包方式：去右上角「语言」里加一条，或者点「编辑脚本」给这个项目单独写`,
+      };
+    }
+    return { ok: true, partial: !profile };
   },
 
   async fields(ctx) {
@@ -50,7 +65,7 @@ export default {
         options: recipes.length
           ? recipes.map((recipe) => ({ value: recipe.id, label: recipeLabel(recipe) }))
           : [{ value: '', label: '（没有可用的打包方式）' }],
-        hint: '命令来自「语言档案」，可以在右上角「语言」里改',
+        hint: '命令来自语言档案；这个项目自己的脚本排在最前面，用卡片右上角「编辑脚本」改',
       },
     ];
   },
@@ -63,13 +78,21 @@ export default {
     const resolved = withDefaults(await this.fields(ctx), options);
     const recipe = recipes.find((item) => item.id === resolved.recipe) || recipes[0] || null;
 
-    if (!profile) push('block', '没有匹配到语言档案', '去右上角「语言」里加一条识别规则');
-    else push('ok', `按「${profile.title}」档案打包`);
+    if (recipe) {
+      // 只有真的用档案里的打包方式时才提档案，免得「用自己的脚本」旁边又挂一句「按 .NET 档案打包」
+      if (!recipe.project && profile) push('ok', `按「${profile.title}」档案打包`);
+    } else if (!profile && !hasOwnScript(ctx)) {
+      push('block', '没有匹配到语言档案', '去右上角「语言」里加一条识别规则，或者自己写脚本');
+    }
 
-    if (!recipes.length) push('block', '这个档案没有打包方式', '去「语言」里给它加一条');
+    if (!recipes.length) push('block', '没有任何打包方式', '去「语言」里加一条，或者点「编辑脚本」自己写');
 
     if (recipe) {
-      push('ok', `打包方式：${recipeLabel(recipe)}`, `${(recipe.commands || []).length} 条命令`);
+      push(
+        'ok',
+        recipe.project ? '用这个项目自己的打包脚本' : `打包方式：${recipeLabel(recipe)}`,
+        `${(recipe.commands || []).length} 条命令${recipe.project ? '，想改就点右上角「改脚本」' : ''}`,
+      );
       const version = String(ctx.version || '');
       push(
         version ? 'ok' : 'warn',

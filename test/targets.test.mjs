@@ -167,3 +167,29 @@ test('GitHub Release：不再有打包字段，固定五步，产物只从 manif
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('打包：项目自己的脚本排在最前，没认出语言也能用', async () => {
+  const { getTarget } = await import('../src/targets/index.js');
+  const build = getTarget('build');
+  const dir = await makeProject({ name: 'tiny', version: '1.0.0', description: 'Tiny app.' });
+  try {
+    const base = await buildContext(dir);
+    const script = { commands: ['npm pack --pack-destination "{out}"'], artifacts: ['{out}/*.tgz'], archive: null };
+    const ctx = { ...base, script };
+
+    const fields = await build.fields(ctx);
+    const recipeField = fields.find((field) => field.key === 'recipe');
+    assert.equal(recipeField.default, 'project', '有项目脚本时默认选它');
+    assert.equal(recipeField.options[0].value, 'project', '项目脚本排在最前面');
+
+    const keys = (await build.steps(ctx, { recipe: 'project' })).map((step) => step.key);
+    assert.deepEqual(keys, ['build/preflight', 'build/cmd-1', 'build/collect']);
+
+    // 没有语言档案、只有项目脚本：也要能打包
+    const bare = { ...ctx, lang: null };
+    assert.equal(build.detect(bare).ok, true);
+    assert.equal(build.detect({ ...ctx, script: null, lang: null }).ok, false, '两样都没有就该拦下');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

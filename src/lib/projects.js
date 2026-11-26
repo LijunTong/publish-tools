@@ -184,6 +184,14 @@ export async function scanRoot(root, depth = 1) {
   return result;
 }
 
+/** 单个目录的项目摘要（手动打开项目时用，不做整棵目录扫描） */
+export async function summarizeProject(dir) {
+  const settings = await readSettings();
+  const profiles = mergeProfiles(settings.languages);
+  const signature = languagesSignature(settings.languages);
+  return readEntry(dir, profiles, signature, { deep: true });
+}
+
 export async function scanRoots(roots, depth = 1) {
   return Promise.all(roots.map((root) => scanRoot(root, depth)));
 }

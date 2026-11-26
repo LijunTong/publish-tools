@@ -37,7 +37,10 @@ function evaluate(ws, expression) {
       if (data.id !== msgId) return;
       ws.removeEventListener('message', onMessage);
       if (data.error) reject(new Error(JSON.stringify(data.error)));
-      else resolve(data.result?.result?.value);
+      else if (data.result?.exceptionDetails) {
+        const ex = data.result.exceptionDetails;
+        reject(new Error(ex.exception?.description || ex.text || '页面里抛异常'));
+      } else resolve(data.result?.result?.value);
     };
     ws.addEventListener('message', onMessage);
     ws.send(JSON.stringify({ id: msgId, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
@@ -51,7 +54,7 @@ await new Promise((resolve, reject) => {
   ws.addEventListener('error', reject, { once: true });
 });
 
-const dir = 'E:\\AIAgentWorkspace\\Project\\Rf4Assistant';
+const dir = 'E:\\AIAgentWorkspace\\Project\\work-station';
 await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(dir)}`)}; true`);
 await sleep(3500);
 
@@ -101,7 +104,7 @@ const changed = await evaluate(
 );
 check('改字段后检查项重算', changed?.ok && changed.before !== changed.after, `${changed?.reason || `${changed?.options?.length} 种方式`}`);
 
-// 4) 点「添加扫描目录」真的会打开浏览器弹窗，且能进到子目录
+// 4) 点「打开项目」真的会打开目录浏览器，且能进到子目录
 const browse = await evaluate(
   ws,
   `(async () => {
@@ -116,12 +119,80 @@ const browse = await evaluate(
       await new Promise((r) => setTimeout(r, 1200));
     }
     const crumbAfter = document.querySelector('#modal .crumb-bar')?.innerText?.trim();
-    return { visible: !modal.hidden, rows, crumbBefore, crumbAfter, hasPick: !!document.querySelector('[data-pick-dir]') };
+    return { visible: !modal.hidden, rows, crumbBefore, crumbAfter, hasPick: !![...document.querySelectorAll('[data-pick-project]')].length, title: modal.querySelector('.modal-title')?.innerText?.trim() };
   })()`,
 );
-check('点「添加扫描目录」弹出选择器', browse?.visible === true && browse.rows >= 0, `${browse?.rows} 行，路径 ${browse?.crumbBefore}`);
+check('点「打开项目」弹出目录浏览器', browse?.visible === true && browse.title === '打开项目', `${browse?.rows} 行，路径 ${browse?.crumbBefore}`);
 check('能点进子目录', browse?.crumbBefore !== browse?.crumbAfter, `${browse?.crumbBefore} → ${browse?.crumbAfter}`);
-check('有「选这个目录」按钮', browse?.hasPick === true);
+check('有「打开这个项目」按钮', browse?.hasPick === true);
+
+// 4a) 真的点开一个项目，再把它移出列表（先跳到项目根目录的目录浏览器）
+await evaluate(
+  ws,
+  `location.href = ${JSON.stringify(`${BASE}/?browse=${encodeURIComponent('E:\\AIAgentWorkspace\\Project')}`)}; true`,
+);
+await sleep(4500);
+const opened = await evaluate(
+  ws,
+  `(async () => {
+    const before = document.querySelectorAll('#project-list .project').length;
+    const row = [...document.querySelectorAll('.dir-row[data-nav]')].find((el) => el.querySelector('.dir-tag.on'));
+    if (!row) return { ok: false, reason: '目录浏览器里没有标成「项目」的行' };
+    const name = row.querySelector('.dir-name')?.innerText?.trim() || '';
+    row.click();
+    await new Promise((r) => setTimeout(r, 1200));
+    const pick = document.querySelector('[data-pick-project]');
+    if (!pick || pick.disabled) return { ok: false, reason: '进去以后没有「打开这个项目」按钮' };
+    pick.click();
+    await new Promise((r) => setTimeout(r, 3000));
+    const after = document.querySelectorAll('#project-list .project').length;
+    const victim = [...document.querySelectorAll('#project-list .project')].find((el) => (el.getAttribute('title') || '').includes(name));
+    if (!victim) return { ok: false, reason: '打开后列表里没找到它', before, after, name };
+    victim.querySelector('[data-close-project]').click();
+    await new Promise((r) => setTimeout(r, 2500));
+    return { ok: true, before, after, closed: document.querySelectorAll('#project-list .project').length, name };
+  })()`,
+);
+check(
+  '点目录能打开项目，也能移出列表',
+  opened?.ok === true && opened.after === opened.before + 1 && opened.closed === opened.before,
+  opened?.reason || `「${opened?.name}」${opened?.before} → ${opened?.after} → ${opened?.closed}`,
+);
+
+// 4b) 打包卡的「编辑脚本」弹窗：默认带出命令，改一行实时预览跟着变
+const scriptModal = await evaluate(
+  ws,
+  `(async () => {
+    document.querySelector('#modal [data-close]')?.click();
+    await new Promise((r) => setTimeout(r, 300));
+    const btn = document.querySelector('[data-card-script]');
+    if (!btn) return { ok: false, reason: '打包卡没有编辑脚本按钮' };
+    btn.click();
+    await new Promise((r) => setTimeout(r, 1600));
+    const modal = document.querySelector('#modal');
+    const cmd = modal.querySelector('#sc-cmd');
+    if (!cmd) return { ok: false, reason: '弹窗里没有命令框' };
+    const firstPreview = modal.querySelector('#sc-preview')?.innerText || '';
+    cmd.value = cmd.value + String.fromCharCode(10) + 'dotnet --version';
+    cmd.dispatchEvent(new Event('input', { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 1500));
+    const after = modal.querySelector('#sc-preview')?.innerText || '';
+    return {
+      ok: true,
+      visible: !modal.hidden,
+      hasCmd: !!cmd,
+      previewHasDollar: firstPreview.includes('$'),
+      previewHasOut: firstPreview.includes('产物目录'),
+      changed: firstPreview !== after && after.includes('dotnet --version'),
+      zipToggle: !!modal.querySelector('#sc-zip'),
+    };
+  })()`,
+);
+check('打包卡有「编辑脚本」并能打开弹窗', scriptModal?.ok === true && scriptModal.visible === true, scriptModal?.reason || '');
+check('弹窗预填命令并实时预览产物', scriptModal?.hasCmd === true && scriptModal.previewHasDollar === true && scriptModal.previewHasOut === true);
+check('改命令后预览会更新', scriptModal?.changed === true);
+await evaluate(ws, `document.querySelector('#modal [data-close]')?.click(); true`);
+await sleep(300);
 
 // 5) 底部条只写勾选项：关掉「打包」后不该再出现「打包 + N 个平台」
 const bar = await evaluate(

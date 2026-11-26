@@ -4,9 +4,14 @@ import path from 'node:path';
 import { DATA_DIR, DEFAULT_ROOT, SETTINGS_FILE } from './paths.js';
 
 const DEFAULTS = {
+  // roots/depth 是「扫描目录」时代的字段，保留只为读旧配置不报错；界面已经改成手动打开项目
   roots: [],
   activeRoot: '',
   depth: 1,
+  // 用户手动打开的项目（左侧列表就是这些），不再扫描整棵目录树
+  projects: [],
+  // 每个项目自己的打包脚本（覆盖语言档案里的 recipe）
+  projectScripts: {},
   recent: [],
   // 语言档案的改动：overrides 覆盖内置预设，custom 是自定义语言，disabled 是关掉的
   languages: { overrides: {}, custom: [], disabled: [] },
@@ -41,6 +46,40 @@ export function dedupeRoots(roots) {
   return out;
 }
 
+export function normalizeScript(input) {
+  const value = input && typeof input === 'object' ? input : null;
+  if (!value) return null;
+  const commands = Array.isArray(value.commands)
+    ? value.commands
+        .map((item) => (typeof item === 'string' ? item : item?.run))
+        .map((item) => String(item || '').trim())
+        .filter(Boolean)
+    : [];
+  const artifacts = Array.isArray(value.artifacts)
+    ? value.artifacts
+        .map((item) => String(item || '').trim())
+        .filter(Boolean)
+    : [];
+  const archiveName = String(value.archive?.name || '').trim();
+  const archiveDir = String(value.archive?.dir || '').trim();
+  const archive = archiveName && archiveDir ? { name: archiveName, dir: archiveDir } : null;
+  if (!commands.length && !artifacts.length && !archive) return null;
+  return { commands, artifacts, archive };
+}
+
+export function normalizeProjectScripts(input) {
+  const value = input && typeof input === 'object' ? input : {};
+  const out = {};
+  for (const [rawDir, rawScript] of Object.entries(value)) {
+    const dir = normalizeRoot(rawDir);
+    if (!dir) continue;
+    const script = normalizeScript(rawScript);
+    if (!script) continue;
+    out[dir] = script;
+  }
+  return out;
+}
+
 function normalizeLanguages(input) {
   const value = input && typeof input === 'object' ? input : {};
   const overrides = value.overrides && typeof value.overrides === 'object' ? value.overrides : {};
@@ -54,6 +93,8 @@ function normalize(settings) {
   merged.roots = dedupeRoots(merged.roots);
   merged.depth = clampDepth(merged.depth);
   merged.recent = Array.isArray(merged.recent) ? merged.recent.filter(Boolean).slice(0, 8) : [];
+  merged.projects = dedupeRoots(merged.projects);
+  merged.projectScripts = normalizeProjectScripts(merged.projectScripts);
   merged.languages = normalizeLanguages(merged.languages);
   if (!merged.roots.some((r) => rootKey(r) === rootKey(merged.activeRoot || ''))) {
     merged.activeRoot = merged.roots[0] || '';
@@ -90,7 +131,7 @@ export async function writeSettings(settings) {
   return normalized;
 }
 
-/** 支持 {roots} / {addRoot} / {removeRoot} / {activeRoot} / {depth} / {recent} 的增量更新 */
+/** 支持 {projects} / {addProject} / {removeProject} / {projectScripts} / {recent} 等增量更新 */
 export async function applySettingsPatch(body = {}) {
   const current = await readSettings();
   let roots = current.roots;
@@ -120,10 +161,31 @@ export async function applySettingsPatch(body = {}) {
   const languages =
     body.languages === undefined ? current.languages : normalizeLanguages(body.languages);
 
+  // 手动打开的项目列表
+  let projects = current.projects;
+  if (Array.isArray(body.projects)) projects = dedupeRoots(body.projects);
+  if (typeof body.addProject === 'string' && body.addProject.trim()) {
+    projects = dedupeRoots([...projects, body.addProject]);
+  }
+  if (typeof body.removeProject === 'string' && body.removeProject.trim()) {
+    const gone = normalizeRoot(body.removeProject);
+    projects = projects.filter((item) => rootKey(item) !== rootKey(gone));
+  }
+
+  // 每个项目自己的打包脚本：整体替换（键是项目目录）
+  const projectScripts =
+    body.projectScripts === undefined ? current.projectScripts : normalizeProjectScripts(body.projectScripts);
+  const cleanedScripts = { ...projectScripts };
+  for (const dir of Object.keys(cleanedScripts)) {
+    if (!projects.some((item) => rootKey(item) === rootKey(dir))) delete cleanedScripts[dir];
+  }
+
   const next = {
     roots,
     activeRoot,
     depth: body.depth === undefined ? current.depth : clampDepth(body.depth),
+    projects,
+    projectScripts: cleanedScripts,
     recent: Array.isArray(body.recent) ? body.recent : current.recent,
     languages,
   };

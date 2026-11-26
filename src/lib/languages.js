@@ -776,6 +776,70 @@ export async function resolveRecipeArtifacts(recipe, ctx, vars) {
 }
 
 /** 选中的打包方式（条件不成立的 recipe 不进候选） */
+/**
+ * 从命令文本里猜「这条命令会产出什么」。
+ * 目的不是精确，而是让用户在「编辑打包脚本」弹窗里改命令时，立刻看到产物大概是什么样。
+ */
+export function inferArtifacts(commands) {
+  const patterns = new Set();
+  const notes = [];
+  const list = (commands || []).map((entry) => (typeof entry === 'string' ? entry : entry?.run || '')).filter(Boolean);
+
+  for (const raw of list) {
+    const text = String(raw);
+    const lower = text.toLowerCase();
+
+    // 显式输出目录：-o / --output / --pack-destination 后面跟的路径
+    const explicit = text.match(/(?:^|\s)(?:-o|--output(?:-dir)?|--pack-destination)\s+(?:"([^"]+)"|'([^']+)'|(\S+))/);
+    if (explicit) {
+      const value = explicit[1] || explicit[2] || explicit[3] || '';
+      const cleaned = value.replace(/^["']|["']$/g, '').replace(/\\/g, '/');
+      if (cleaned && !cleaned.startsWith('-')) {
+        const trimmed = cleaned.replace(/\/+$/, '');
+        // 像文件（带扩展名）就按文件算，像目录才补 /*
+        const looksLikeFile = /\/[^/]+\.[A-Za-z0-9]{1,8}$/.test(cleaned) && !trimmed.endsWith('/');
+        patterns.add(cleaned.includes('*') ? cleaned : looksLikeFile ? trimmed : `${trimmed}/*`);
+      }
+    }
+
+    if (/\bnpm\s+pack\b/.test(lower)) patterns.add('{out}/*.tgz');
+    if (/electron-builder/.test(lower)) patterns.add('{out}/**/*');
+    if (/dotnet\s+publish/.test(lower)) patterns.add('{out}/**/*');
+    if (/\b(cargo|rustc)\b/.test(lower) && /(build|rustc)/.test(lower)) patterns.add('target/release/*');
+    if (/\(dotnet build|dotnet build\)/.test(lower)) patterns.add('bin/**/*');
+    if (/\bgo\s+build\b/.test(lower) && !/(^|\s)-o\s/.test(lower)) notes.push('go build 没写 -o：默认产物在项目根目录，建议加 -o "{out}/{name}"');
+    if (/\bmvn\b/.test(lower)) patterns.add('target/*.jar');
+    if (/\bgradlew?\b/.test(lower)) patterns.add('build/libs/*');
+    if (/\bcmake\b/.test(lower)) patterns.add('{out}/**/*');
+    if (/\bpython\s+-m\s+build\b/.test(lower)) patterns.add('dist/*');
+    if (/\bgem\s+build\b/.test(lower)) patterns.add('*.gem');
+    if (/\bzip\b|compress-archive/.test(lower)) notes.push('命令里已经在压缩：一般把压缩包本身写进产物就行');
+  }
+
+  // {out}/* 已经被 {out}/**/* 覆盖了，去掉重复项
+  const merged = [...patterns];
+  const supers = merged.filter((item) => item.endsWith('/**/*'));
+  const kept = merged.filter(
+    (item) => !supers.some((sup) => sup !== item && item.startsWith(sup.slice(0, -4))),
+  );
+  return { patterns: [...new Set(kept)], notes };
+}
+
+/** 把「这个项目自己的脚本」包成和语言档案 recipe 一样的形状 */
+export function scriptRecipe(script, ctx) {
+  if (!script) return null;
+  return {
+    id: 'project',
+    label: '这个项目的打包脚本',
+    project: true,
+    commands: script.commands || [],
+    artifacts: script.artifacts || [],
+    archive: script.archive || null,
+    when: null,
+    ctxLabel: ctx?.name || '',
+  };
+}
+
 export async function resolveRecipes(profile, ctx) {
   const list = [];
   for (const recipe of profile?.recipes || []) {

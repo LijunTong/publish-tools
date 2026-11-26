@@ -40,3 +40,32 @@ test('clampDepth：夹在 0..3，非法值回落 1', () => {
   assert.equal(clampDepth(undefined), 1);
   assert.equal(clampDepth(1.6), 2);
 });
+
+test('normalizeScript：命令/产物去空行、zip 选项齐全才算数', async () => {
+  const { normalizeScript } = await import('../src/lib/settings.js');
+  assert.equal(normalizeScript(null), null);
+  assert.equal(normalizeScript({ commands: ['  ', ''], artifacts: [] }), null);
+
+  const script = normalizeScript({
+    commands: ['npm run build', '  ', '# 注释也留着'],
+    artifacts: [' dist/**/* ', ''],
+    archive: { name: 'app.zip', dir: '{out}' },
+  });
+  assert.deepEqual(script.commands, ['npm run build', '# 注释也留着']);
+  assert.deepEqual(script.artifacts, ['dist/**/*']);
+  assert.deepEqual(script.archive, { name: 'app.zip', dir: '{out}' });
+
+  // zip 只有一半配置时视为没配
+  const half = normalizeScript({ commands: ['x'], archive: { name: 'a.zip', dir: '' } });
+  assert.equal(half.archive, null);
+});
+
+test('normalizeProjectScripts：键规范成绝对路径，空脚本丢掉', async () => {
+  const { normalizeProjectScripts } = await import('../src/lib/settings.js');
+  const out = normalizeProjectScripts({
+    '  D:\\work\\app  ': { commands: ['make'] },
+    '': { commands: ['nope'] },
+    'D:\\work\\empty': { commands: [] },
+  });
+  assert.deepEqual(Object.keys(out), [path.resolve('D:\\work\\app')]);
+});
