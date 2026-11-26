@@ -102,13 +102,13 @@ export default {
 | --- | --- | --- |
 | 市场 | `pkg.dsh.bundle.patch` 非空字符串 | 没有声明 `dsh.bundle.patch`，不是 DSH 插件 |
 | npm | 有 `name`+`version` 且 `private !== true` | `package.json` 标了 `"private": true` |
-| Release | 有 `pkg.build` 且 git remote 指向 github | 没有 electron-builder 配置 / 没有 GitHub remote |
+| Release | git remote 指向 github（`pkg.build` 只在「安装包模式」下需要） | 不是 git 仓库 / 没有 GitHub remote |
 
 按现状应得：`Something` → 只有 Release；任一 DSH 插件 → 市场（+ npm，若未 private）。
 
 - 市场步骤：`preflight-local` → `preflight-remote`（存在/公开/未归档/满 1 天/topic/远端已声明 patch）→ `entry`（YAML）→ `pr`（fork→分支→提交→PR）。
 - npm 步骤：`preflight`（`npm pack --dry-run --json` + 同版本冲突）→ `publish`。
-- Release 步骤：`preflight`（有 git、origin 指 github、默认分支、工作区干净）→ `typecheck`（有对应 script 才跑）→ `build` → `package`（`electron-builder --win nsis --publish never --config.npmRebuild=false`）→ `tag`（`v<version>`，指 HEAD 则跳过，指别处列为待确认项）→ `pushBranch` → `pushTag` → `release`（建/更新 Release，删同名资产后传 `*.exe`、`latest.yml`、`*.blockmap`）。
+- Release 步骤：`preflight`（有 git、origin 指 github、默认分支、工作区干净）→ **安装包模式**再加 `typecheck`（有对应 script 才跑）→ `build` → `package`（`electron-builder --win nsis --publish never --config.npmRebuild=false`）；两种模式都走 `tag`（`v<version>`，指 HEAD 则跳过，指别处列为待确认项）→ `pushBranch` → `pushTag` → `release`（建/更新 Release；安装包模式删同名资产后传 `*.exe`、`latest.yml`、`*.blockmap`，**只发源码模式不传附件**，源码由 GitHub 自动附带 zip/tar.gz）。
 - 版本 bump 是平台级可选首步（不属于任何适配器）：`npm version <patch|minor|major> --no-git-tag-version` + 一次 `chore(release): vX.Y.Z` 提交，**仅在工作区干净时允许**，检查列表里明写"会产生一次提交"；选"保持当前版本"则整步跳过。
 
 ### 数据流
@@ -135,7 +135,7 @@ export default {
 ## 边界与失败模式
 
 - 端口占用：自动 +1 重试 20 次，打印真实 URL。
-- 非 git / 无 GitHub remote / 非 electron-builder：对应目标置灰并写原因，不报错。
+- 非 git / 无 GitHub remote：对应目标置灰并写原因，不报错。没有 electron-builder 配置不算置灰，只把发布内容锁成「只发源码」。
 - 工作区脏：Release 前置阻塞，提示"先提交你的改动"，不代替用户提交。
 - 分支不是默认分支：警告 + 允许继续（原脚本硬性要求 `master`，这里读 `origin/HEAD`，缺省 master/main 候选）。
 - tag 已存在指向别处：作为检查项列出"将移动 tag"，不弹二次框。
@@ -174,5 +174,5 @@ export default {
 - **形态**：本地网页 + `start.cmd`（零依赖零安装），不做 Electron 壳。
 - **主题**：单一深色。要浅色或跟随系统，加一层 CSS 变量即可，但多一轮对比度自查。
 - **根目录**：默认预填 `E:\AIAgentWorkspace\Project`，支持多根切换 + 弹窗增删 + 记住。
-- **Release 范围**：只支持 electron-builder 项目（Something 的形态）；纯后端仓库"只打 tag 发 Release"不做。
+- **Release 范围**：支持两类——有 electron-builder 配置就打安装包连同源码一起发；没有配置就只发源码（tag + Release，附件交给 GitHub 自动生成的 zip/tar.gz）。
 - **复用方式**：复制而非跨目录 import —— 平台可单独拷走；代价是市场规则变更需手动同步一次（`src/vendor/README.md` 写清来源与同步方法）。

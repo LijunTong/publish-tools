@@ -4,13 +4,15 @@
 
 ![界面](docs/screenshot.png)
 
+![Release 卡：发布内容可选安装包 + 源码，或只发源码](docs/screenshot-release.png)
+
 已经内置三个发布目标：
 
 | 平台 | 干什么 | 对项目的要求 |
 | --- | --- | --- |
 | DSH 插件市场 | 往 `awesome-dsh-plugin` 清单里加一行，自动 fork + 开 PR | 有 `dsh.bundle.patch`、仓库公开且带 `dsh-plugin` topic |
 | npm | `npm publish` 到公共源 | 有 `package.json`、版本号未被占用 |
-| GitHub Release | 打 tag、推分支、传安装包、写发布说明 | 是 git 仓库且有 GitHub remote，装了 `electron-builder` |
+| GitHub Release | 打 tag、推分支、建 Release；有打包配置就上传安装包，没有就只发源码 | 是 git 仓库且有 GitHub remote |
 
 ## 启动
 
@@ -28,6 +30,8 @@
 3. **版本号**用分段选择：不改 / 补丁 / 次版本 / 主版本，旁边直接显示升级后的版本号。
 4. **点「开始发布」**，进入时间线：每步的日志、进度条、失败原因都在页面上，失败后可以「从断点继续」，不用重头再来。
 5. 发布完的链接（PR / npm / Release）会挂在结果卡上，历史记录在左下角，地址栏 `#run/<id>` 可以直接打开某次发布。
+6. Release 卡上的「发布内容」默认按项目猜：有 `electron-builder` 配置就打安装包一并上传，没有就只发源码（tag + Release，源码由 GitHub 自动生成 zip/tar.gz）。随时可以改，改完检查项会跟着重算。
+7. 想直接打开某个项目：`http://127.0.0.1:5180/?dir=E:\AIAgentWorkspace\Project\Something`。
 
 能选择的都给成按钮/下拉，必须填的（描述、图标、发布说明）已经从 `package.json`、git 标签和提交历史里预填好了。
 
@@ -66,6 +70,7 @@ npm test
 | --- | --- |
 | 顶部显示「npm 未登录」 | 终端执行 `npm login`，再点胶囊里的「重新检测」 |
 | Release 上传 403 | token 缺 `repo` 权限：`gh auth refresh -s repo,workflow` |
+| Release 卡说「只能发源码」 | 项目没有 `electron-builder` 配置：源码模式不需要打包，直接发即可 |
 | 市场卡「远端检查没做成 / fetch failed」 | 访问 GitHub 失败，网络恢复后点「重新检测」 |
 | 端口被占用 | 程序会自动 +1 顺延，并用顺延后的地址打开浏览器 |
 | 提示工作区有未提交改动 | 先提交或暂存，再升级版本号 |

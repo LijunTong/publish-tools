@@ -53,19 +53,44 @@ async function findArtifacts(ctx, version) {
   return { dir, files, exeFile: exe ? path.join(dir, exe) : '' };
 }
 
+// 发布内容：能打包就给「安装包」，否则默认只发源码（GitHub 自动附带 zip/tar.gz）
+function contentOptions(ctx) {
+  if (ctx.pkg?.build) {
+    return [
+      { value: 'installer', label: '安装包 + 源码（打包后上传）' },
+      { value: 'source', label: '只发源码（GitHub 自动附带 zip/tar.gz）' },
+    ];
+  }
+  return [{ value: 'source', label: '只发源码（GitHub 自动附带 zip/tar.gz）' }];
+}
+
+function defaultContent(ctx) {
+  return ctx.pkg?.build ? 'installer' : 'source';
+}
+
 export async function releaseFields(ctx) {
   const version = String(ctx.pkg?.version || '');
   return [
+    {
+      key: 'content',
+      label: '发布内容',
+      type: 'select',
+      default: defaultContent(ctx),
+      options: contentOptions(ctx),
+      hint: ctx.pkg?.build
+        ? '选「只发源码」会跳过打包，直接打 tag 建 Release'
+        : '这个项目没有 electron-builder 配置，只能发源码',
+    },
     {
       key: 'tagPrefix',
       label: 'tag 格式',
       type: 'select',
       default: 'v',
       options: [
-        { value: 'v', label: 'v1.2.3（推荐）' },
-        { value: '', label: '1.2.3' },
+        { value: 'v', label: `带 v：v${ctx.pkg?.version || '1.0.0'}（推荐）` },
+        { value: '', label: `不带 v：${ctx.pkg?.version || '1.0.0'}` },
       ],
-      hint: 'Release 与 tag 用同一个名字',
+      hint: 'Release 名称和 tag 用同一种写法',
     },
     {
       key: 'notes',
@@ -87,16 +112,13 @@ export async function releaseFields(ctx) {
 const target = {
   id: 'github-release',
   title: '发布 GitHub Release',
-  blurb: '打包 Windows 安装包，打 tag、推分支、建 Release 并上传附件。',
+  blurb: '打 tag、推分支、建 Release；能打包就上传安装包，没有打包配置就只发源码。',
   requires: ['github'],
 
   detect(ctx) {
-    if (!ctx.pkg?.build) {
-      return { ok: false, reason: '没有 electron-builder 配置（package.json 缺少 build 字段）' };
-    }
     if (ctx.git && !ctx.git.isRepo) return { ok: false, reason: '不是一个 git 仓库' };
     if (ctx.git && !ctx.git.github) return { ok: false, reason: '没有指向 GitHub 的 remote' };
-    return { ok: true, partial: !ctx.git };
+    return { ok: true, partial: !ctx.git || !ctx.pkg?.version };
   },
 
   fields(ctx) {
@@ -141,18 +163,21 @@ const target = {
       }
     }
 
-    if (!pkg.build) {
-      push('block', '没有 electron-builder 配置', 'package.json 缺少 build 字段');
+    if (resolved.content === 'installer') {
+      if (!pkg.build) {
+        push('block', '没有 electron-builder 配置', '选「只发源码」就不需要打包配置');
+      } else {
+        push('ok', `应用 ${pkg.build.appId || pkg.build.productName || '-'}`);
+        const installed =
+          existsSync(path.join(ctx.dir, 'node_modules', 'electron-builder')) ||
+          Boolean(pkg.devDependencies?.['electron-builder']);
+        if (!installed) push('warn', '没有装 electron-builder', '先 npm install');
+        if (pkg.scripts?.typecheck) push('ok', '会先跑 typecheck');
+        if (pkg.scripts?.build) push('ok', '会先跑 build');
+      }
     } else {
-      push('ok', `应用 ${pkg.build.appId || pkg.build.productName || '-'}`);
-      const installed =
-        existsSync(path.join(ctx.dir, 'node_modules', 'electron-builder')) ||
-        Boolean(pkg.devDependencies?.['electron-builder']);
-      if (!installed) push('warn', '没有装 electron-builder', '先 npm install');
+      push('ok', '只发源码，不打包', 'GitHub 会给这次 Release 自动附带 Source code (zip) / (tar.gz)');
     }
-
-    if (pkg.scripts?.typecheck) push('ok', '会先跑 typecheck');
-    if (pkg.scripts?.build) push('ok', '会先跑 build');
 
     const tag = `${resolved.tagPrefix}${version}`;
     if (git.isRepo && version) {
@@ -163,7 +188,9 @@ const target = {
     }
 
     const dir = artifactsDir(ctx);
-    if (!existsSync(dir)) push('warn', '打包输出目录还不存在', `${dir} 会在打包时创建`);
+    if (resolved.content === 'installer' && !existsSync(dir)) {
+      push('warn', '打包输出目录还不存在', `${dir} 会在打包时创建`);
+    }
 
     return { items, ready: !items.some((item) => item.level === 'block'), options: resolved };
   },
@@ -186,7 +213,7 @@ const target = {
       return lines.join('\n');
     };
 
-    return [
+    const steps = [
       {
         key: 'github-release/preflight',
         title: '发布前检查',
@@ -201,10 +228,12 @@ const target = {
             api.log(`注意：当前分支 ${git.branch}，默认分支 ${git.defaultBranch}`, 'warn');
           }
           api.log(`目标：${git.github.slug} · ${tagOf(innerCtx.pkg.version)}`);
+          api.log(resolved.content === 'source' ? '模式：只发源码（不打包）' : '模式：安装包 + 源码');
         },
       },
       {
         key: 'github-release/typecheck',
+        packaging: true,
         title: '类型检查',
         async run(innerCtx, api) {
           if (!innerCtx.pkg?.scripts?.typecheck) return { skipped: '没有 typecheck 脚本' };
@@ -214,6 +243,7 @@ const target = {
       },
       {
         key: 'github-release/build',
+        packaging: true,
         title: '构建产物',
         async run(innerCtx, api) {
           if (!innerCtx.pkg?.scripts?.build) return { skipped: '没有 build 脚本' };
@@ -223,6 +253,7 @@ const target = {
       },
       {
         key: 'github-release/package',
+        packaging: true,
         title: '打包安装包',
         async run(innerCtx, api) {
           const args = ['electron-builder'];
@@ -291,8 +322,14 @@ const target = {
           const gh = innerCtx.git.github;
           const version = String(innerCtx.pkg.version);
           const tag = tagOf(version);
-          const files = innerCtx.artifacts && innerCtx.artifacts.length ? innerCtx.artifacts : (await findArtifacts(innerCtx, version)).files;
-          if (!files.length) throw new Error(`没有可上传的产物（${artifactsDir(innerCtx)}）`);
+          const sourceOnly = resolved.content === 'source';
+          const files = sourceOnly
+            ? []
+            : innerCtx.artifacts && innerCtx.artifacts.length
+              ? innerCtx.artifacts
+              : (await findArtifacts(innerCtx, version)).files;
+          if (!sourceOnly && !files.length) throw new Error(`没有可上传的产物（${artifactsDir(innerCtx)}）`);
+          if (sourceOnly) api.log('只发源码：不上传附件，源码由 GitHub 自动附带');
 
           const payload = {
             name: tag,
@@ -349,11 +386,14 @@ const target = {
             });
             api.log(`已上传 ${asset?.name || name}`);
           }
-          api.progress(100, 'Release 就绪');
+          api.progress(100, sourceOnly ? '源码 Release 就绪' : 'Release 就绪');
           api.link(release.html_url, '查看 Release');
         },
       },
     ];
+
+    // 只发源码时跳过 typecheck / build / package 三步
+    return resolved.content === 'source' ? steps.filter((step) => !step.packaging) : steps;
   },
 
   summary() {

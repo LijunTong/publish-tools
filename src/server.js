@@ -67,7 +67,7 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/api/inspect' && method === 'POST') {
     const body = await readJsonBody(req);
-    return sendJson(res, 200, await inspectProject({ dir: str(body.dir, 1024) }));
+    return sendJson(res, 200, await inspectProject({ dir: str(body.dir, 1024), options: body.options || {} }));
   }
   if (pathname === '/api/history' && method === 'GET') {
     return sendJson(res, 200, await listHistory());

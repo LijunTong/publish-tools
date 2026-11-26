@@ -118,6 +118,16 @@ function ts(value) {
   return Number.isFinite(at) ? at : 0;
 }
 
+// 路径比较：Windows 下大小写与分隔符都不敏感
+function samePath(a, b) {
+  const norm = (value) =>
+    String(value || '')
+      .replace(/[\\/]+/g, '\\')
+      .replace(/\\$/, '')
+      .toLowerCase();
+  return norm(a) === norm(b);
+}
+
 function elapsed(step) {
   const start = ts(step.startedAt);
   if (!start) return '';
@@ -144,6 +154,16 @@ async function boot() {
   // 地址栏带 #run/<id> 时直接回到那次发布（刷新页面不丢视图）
   const hashId = runIdFromHash();
   if (hashId && (await openRunById(hashId))) return;
+
+  // 地址栏带 ?dir=<项目目录> 时直接选中它（可以收藏成「发布这个项目」的快捷方式）
+  const wanted = new URLSearchParams(location.search).get('dir');
+  if (wanted) {
+    const hit = state.boot.projects.find((p) => samePath(p.dir, wanted));
+    if (hit) {
+      selectProject(hit.dir);
+      return;
+    }
+  }
 
   const last = localStorage.getItem('publish-tools:last-project') || '';
   const { projects } = state.boot;
@@ -709,7 +729,7 @@ async function selectProject(dir) {
     const enabled = new Set(info.targets.filter((card) => card.enabled).map((card) => card.id));
     const options = {};
     for (const card of info.targets) options[card.id] = { ...(card.options || {}) };
-    state.sel = { bump: info.bump?.value || 'none', targets: enabled, options };
+    state.sel = { bump: info.bump?.value || 'none', targets: enabled, options, manualOff: new Set() };
   } catch (err) {
     if (state.selected !== dir) return;
     state.inspect = null;
@@ -717,6 +737,33 @@ async function selectProject(dir) {
   } finally {
     state.loadingInspect = false;
     renderPanel();
+  }
+}
+
+// 下拉选项会改变检查项（比如 Release 的「只发源码 / 安装包」），改完重算一次
+async function recheck() {
+  const dir = state.selected;
+  if (!dir || !state.inspect) return;
+  const options = {};
+  for (const [id, value] of Object.entries(state.sel.options)) options[id] = { ...value };
+  try {
+    const info = await api('/api/inspect', { method: 'POST', body: { dir, options } });
+    if (state.selected !== dir) return;
+    state.inspect = info;
+    const next = new Set();
+    for (const card of info.targets) {
+      if (!card.detect.ok) continue;
+      if (card.enabled && !state.sel.manualOff?.has(card.id)) next.add(card.id); // 变合格 → 自动选上
+      else if (state.sel.targets.has(card.id) && !card.blocked) next.add(card.id); // 仍可发，保留勾选
+      // 变不合格或用户手关的，保持关闭
+    }
+    state.sel.targets = next;
+    for (const card of info.targets) {
+      state.sel.options[card.id] = { ...(card.options || {}), ...(options[card.id] || {}) };
+    }
+    renderPanel();
+  } catch (err) {
+    toast(err.message, true);
   }
 }
 
@@ -980,8 +1027,13 @@ function bindEvents() {
   $('#panel').addEventListener('change', (event) => {
     const checkbox = event.target.closest('[data-target]');
     if (checkbox) {
-      if (checkbox.checked) state.sel.targets.add(checkbox.dataset.target);
-      else state.sel.targets.delete(checkbox.dataset.target);
+      if (checkbox.checked) {
+        state.sel.targets.add(checkbox.dataset.target);
+        state.sel.manualOff?.delete(checkbox.dataset.target);
+      } else {
+        state.sel.targets.delete(checkbox.dataset.target);
+        state.sel.manualOff?.add(checkbox.dataset.target);
+      }
       renderPanel();
       return;
     }
@@ -990,6 +1042,7 @@ function bindEvents() {
       const { opt, key } = control.dataset;
       state.sel.options[opt] = state.sel.options[opt] || {};
       state.sel.options[opt][key] = control.type === 'checkbox' ? control.checked : control.value;
+      if (control.tagName === 'SELECT') recheck(); // 换选项会改检查项，重算
     }
   });
 

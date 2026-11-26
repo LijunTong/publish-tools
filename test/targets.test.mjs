@@ -105,3 +105,59 @@ test('detectAll 对没有 dsh.bundle.patch 的项目不会挑中市场', async (
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('GitHub Release：没有打包配置也能发（只发源码，跳过打包三步）', async () => {
+  const { getTarget } = await import('../src/targets/index.js');
+  const release = getTarget('github-release');
+  const dir = await makeProject({ name: 'plain-app', version: '1.2.0', description: 'Plain app.' });
+  try {
+    const ctx = await buildContext(dir);
+    // 临时目录不是 git 仓库：detect 拦下的是「没有仓库」，而不再是「没有打包配置」
+    const detect = release.detect(ctx);
+    assert.equal(detect.ok, false);
+    assert.match(detect.reason, /不是一个 git 仓库/);
+
+    const fields = await release.fields(ctx);
+    const content = fields.find((field) => field.key === 'content');
+    assert.deepEqual(content.options.map((option) => option.value), ['source']);
+    assert.equal(content.default, 'source');
+
+    const steps = await release.steps(ctx, { content: 'source' });
+    const keys = steps.map((step) => step.key);
+    assert.deepEqual(keys, [
+      'github-release/preflight',
+      'github-release/tag',
+      'github-release/pushBranch',
+      'github-release/pushTag',
+      'github-release/release',
+    ]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('GitHub Release：有 electron-builder 配置时默认打安装包，也能切成只发源码', async () => {
+  const { getTarget } = await import('../src/targets/index.js');
+  const release = getTarget('github-release');
+  const dir = await makeProject({
+    name: 'desk-app',
+    version: '2.0.0',
+    description: 'Desk app.',
+    build: { appId: 'com.demo.desk', productName: 'Desk' },
+  });
+  try {
+    const ctx = await buildContext(dir);
+    const fields = await release.fields(ctx);
+    const content = fields.find((field) => field.key === 'content');
+    assert.deepEqual(content.options.map((option) => option.value), ['installer', 'source']);
+    assert.equal(content.default, 'installer');
+
+    const packaged = (await release.steps(ctx, { content: 'installer' })).map((step) => step.key);
+    assert.ok(packaged.includes('github-release/package'), '安装包模式要打包');
+    const sourceOnly = (await release.steps(ctx, { content: 'source' })).map((step) => step.key);
+    assert.ok(!sourceOnly.includes('github-release/package'), '源码模式不打包');
+    assert.equal(sourceOnly.length, packaged.length - 3);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
