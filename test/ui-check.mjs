@@ -123,7 +123,31 @@ check('点「添加扫描目录」弹出选择器', browse?.visible === true && 
 check('能点进子目录', browse?.crumbBefore !== browse?.crumbAfter, `${browse?.crumbBefore} → ${browse?.crumbAfter}`);
 check('有「选这个目录」按钮', browse?.hasPick === true);
 
-// 5) 关掉弹窗
+// 5) 底部条只写勾选项：关掉「打包」后不该再出现「打包 + N 个平台」
+const bar = await evaluate(
+  ws,
+  `(async () => {
+    const beforeChecked = [...document.querySelectorAll('[data-target]:checked')].map((el) => el.dataset.target);
+    const buildSwitch = document.querySelector('[data-target="build"]');
+    if (buildSwitch?.checked) {
+      buildSwitch.click();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    // 再勾一个平台，看看底部条是不是只写它
+    const pick = [...document.querySelectorAll('[data-target]')].find((el) => el.dataset.target !== 'build' && !el.disabled && !el.checked);
+    if (pick) {
+      pick.click();
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const strong = document.querySelector('.action-bar strong')?.innerText?.trim() || '';
+    const sub = document.querySelector('.action-bar span')?.innerText?.trim() || '';
+    const checked = [...document.querySelectorAll('[data-target]:checked')].map((el) => el.dataset.target);
+    return { strong, sub, checked, beforeChecked };
+  })()`,
+);
+check('底部条只列勾选项', !/个平台|打包 \+/.test(bar?.strong || '') && !bar?.strong?.includes('打包'), `「${bar?.strong}」/「${bar?.sub}」，原勾选 ${bar?.beforeChecked?.join(',') || '无'} → 现勾选 ${bar?.checked?.join(',') || '无'}`);
+
+// 6) 关掉弹窗
 await evaluate(ws, `document.querySelector('#modal [data-close]')?.click(); true`);
 await sleep(300);
 const closed = await evaluate(ws, `document.querySelector('#modal').hidden`);

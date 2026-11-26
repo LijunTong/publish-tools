@@ -340,20 +340,19 @@ function actionBarHtml() {
       ? project.version
       : info.bump?.options?.find((opt) => opt.level === bump)?.value || nextVersion(project.version, bump);
 
-  const summaryBits = [];
-  const platformCount = selectedTargets.filter((t) => t.id !== 'build').length;
+  // 勾了什么就写什么：不再自己编「打包 + N 个平台」这种概数
   const onlyBuild = selectedTargets.length === 1 && selectedTargets[0].id === 'build';
-  if (!selectedTargets.length) summaryBits.push('还没有勾选');
-  else if (onlyBuild) summaryBits.push('只打包');
-  else summaryBits.push(platformCount > 1 ? `打包 + ${platformCount} 个平台` : selectedTargets.some((t) => t.id === 'build') ? '打包 + 1 个平台' : '1 个平台');
-  if (bump !== 'none') summaryBits.push(`版本 → ${targetVersion}`);
-  const willDo = selectedTargets.map((t) => t.title).join(' · ');
+  const summary = selectedTargets.length ? selectedTargets.map((t) => t.title).join(' + ') : '还没有勾选';
+  const versionNote =
+    bump === 'none'
+      ? project.version ? `版本不变 · ${project.version}` : '版本不变'
+      : `${project.version || '—'} → ${targetVersion}`;
   const blocked = selectedTargets.filter((t) => t.blocked);
 
   return `<div class="action-bar">
       <div class="action-summary">
-        <strong>${esc(summaryBits.join(' · '))}</strong>
-        <span>${esc(willDo || '勾选上面的卡片后开始')}</span>
+        <strong>${esc(summary)}</strong>
+        <span>${esc(selectedTargets.length ? versionNote : '勾选上面的卡片后开始')}</span>
       </div>
       <div class="action-buttons">
         ${blocked.length ? `<button class="btn btn-ghost" disabled title="${esc(blocked.map((t) => t.title).join('、'))} 有阻塞项">有阻塞项</button>` : ''}
