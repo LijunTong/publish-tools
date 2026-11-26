@@ -18,6 +18,7 @@ const state = {
   esErrors: 0,
   langs: null,
   langDraft: null,
+  rbPlan: null,
 };
 
 const ICONS = {
@@ -556,6 +557,98 @@ function targetCard(card) {
 /* ---------------------------------- 运行 ---------------------------------- */
 const STEP_GLYPH = { pending: '·', running: '◐', done: '✓', failed: '×', cancelled: '−', skipped: '→' };
 
+function hasUndo(run) {
+  const undo = run?.undo || {};
+  return Object.values(undo).some((list) => Array.isArray(list) && list.length > 0);
+}
+
+/** 每个平台能不能自动回滚、不能的话手动怎么做 —— 都显示在它自己那一组下面 */
+function rollbackHtml(run, id) {
+  const undo = (run.undo || {})[id] || [];
+  const progress = (run.rollbacks || {})[id];
+  if (!undo.length && !progress) return '';
+  if (run.status === 'running' || run.status === 'pending') return '';
+
+  const plan = (state.rbPlan || {})[id];
+  const canAuto = progress ? progress.canAuto : Boolean(plan?.canAuto);
+  const manual = progress?.manual?.length ? progress.manual : plan?.manual || [];
+  const note = progress?.note || plan?.note || '';
+  const title = progress
+    ? { running: '正在回滚…', done: '已回滚', failed: '回滚没做完' }[progress.status] || '回滚'
+    : canAuto
+      ? '这次改动可以撤销'
+      : '这次改动撤不回来';
+  // 能自动撤的是绿色，只能手动的是琥珀色，别让人误以为点了就会还原
+  const tone = progress ? (progress.status === 'done' ? 'ok' : progress.status === 'failed' ? 'bad' : 'busy') : canAuto ? 'ok' : 'warn';
+
+  const items = (progress?.items || [])
+    .map(
+      (item) =>
+        `<div class="rb-item ${esc(item.status)}"><span class="rb-mark">${
+          item.status === 'done' ? '✓' : item.status === 'failed' ? '×' : item.status === 'running' ? '·' : '·'
+        }</span><span class="rb-label">${esc(item.label)}</span>${
+          item.error ? `<span class="rb-item-error">${esc(item.error)}</span>` : ''
+        }</div>`,
+    )
+    .join('');
+  const manualHtml = manual.length
+    ? `<div class="rb-manual-title">手动步骤</div><ol class="rb-manual">${manual
+        .map((step) => `<li>${esc(step)}</li>`)
+        .join('')}</ol>`
+    : '';
+  // 按钮文案按组说话：版本号是「还原」，打包是「删产物」，平台才是「回滚」
+  const actionLabel = id === 'version' ? '还原版本号' : id === 'build' ? '删掉这次产物' : '回滚这个平台';
+  const button =
+    canAuto && progress?.status !== 'done'
+      ? `<button class="btn btn-ghost btn-sm rb-btn" data-rollback="${esc(id)}">${
+          progress ? '再试一次' : actionLabel
+        }</button>`
+      : '';
+
+  return `<div class="rollback ${esc(progress?.status || '')}">
+    <div class="rb-head">
+      <span class="rb-title ${tone}">${esc(title)}</span>
+      ${note ? `<span class="rb-note">${esc(note)}</span>` : ''}
+    </div>
+    ${items ? `<div class="rb-items">${items}</div>` : ''}
+    ${progress?.error ? `<div class="rb-error">${esc(progress.error)}</div>` : ''}
+    ${manualHtml}
+    ${button}
+  </div>`;
+}
+
+async function loadRollbackPlan() {
+  if (!state.runId) return;
+  try {
+    const res = await api(`/api/run/${state.runId}/rollback`);
+    const map = {};
+    for (const item of res.items || []) map[item.id] = item;
+    state.rbPlan = map;
+    if (state.view === 'run') renderPanel();
+  } catch {
+    /* 算不出计划不影响看运行结果 */
+  }
+}
+
+async function rollbackTargets(ids) {
+  if (!state.runId) return;
+  const what = ids && ids.length ? '这组' : '这次发布';
+  if (!window.confirm(`确定回滚${what}吗？会自动删掉这次建的 Release/tag、关掉 PR 等，版本号也会改回去。`)) return;
+  try {
+    const res = await api(`/api/run/${state.runId}/rollback`, {
+      method: 'POST',
+      body: { targets: ids || [] },
+    });
+    if (res.run) state.run = res.run;
+    await loadRollbackPlan();
+    refreshAfterRun();
+    renderPanel();
+    toast('回滚完成');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function renderRun(panel) {
   const run = state.run;
   if (!run) {
@@ -619,12 +712,18 @@ function renderRun(panel) {
   const titleOf = (id) => {
     const hit = targets.find((item) => item.id === id)?.title;
     if (hit) return hit;
-    return id === 'build' ? '打包' : id;
+    if (id === 'build') return '打包';
+    if (id === 'version') return '版本号';
+    return id;
   };
-  const order = ['build', ...targets.map((item) => item.id).filter((id) => id !== 'build')];
+  const order = [
+    'version',
+    'build',
+    ...targets.map((item) => item.id).filter((id) => id !== 'build' && id !== 'version'),
+  ];
   const groups = new Map();
   for (const step of run.steps || []) {
-    const id = step.targetId || 'build';
+    const id = step.targetId || 'version';
     if (!groups.has(id)) {
       groups.set(id, { id, title: step.targetTitle || titleOf(id) || id, steps: [] });
     }
@@ -664,6 +763,7 @@ function renderRun(panel) {
         </header>
         <div class="timeline">${stepsHtml}</div>
         ${groupLinks ? `<div class="run-group-links">${groupLinks}</div>` : ''}
+        ${rollbackHtml(run, group.id)}
       </section>`;
     })
     .join('');
@@ -689,6 +789,7 @@ function renderRun(panel) {
       <div class="result-sub">${esc(run.error || '有步骤失败，修好之后可以从断点继续。')}</div>
       <div class="link-row">
         <button class="btn btn-primary btn-sm" data-act="resume">从断点继续</button>
+        ${hasUndo(run) ? '<button class="btn btn-ghost btn-sm" data-act="rollback-all">回滚这次发布</button>' : ''}
         <button class="btn btn-ghost btn-sm" data-act="back">回到项目</button>
       </div>
     </div>`;
@@ -696,7 +797,10 @@ function renderRun(panel) {
     result = `<div class="result-card">
       <div class="result-title">已取消</div>
       <div class="result-sub">已完成的步骤保留，可以再点继续。</div>
-      <div class="link-row"><button class="btn btn-ghost btn-sm" data-act="resume">继续</button></div>
+      <div class="link-row">
+        <button class="btn btn-ghost btn-sm" data-act="resume">继续</button>
+        ${hasUndo(run) ? '<button class="btn btn-ghost btn-sm" data-act="rollback-all">回滚这次发布</button>' : ''}
+      </div>
     </div>`;
   }
 
@@ -763,6 +867,15 @@ function upsertEvent(event) {
   }
   if (event.type === 'cancelled') {
     run.status = 'cancelled';
+  }
+  if (event.type === 'undo' && event.record) {
+    run.undo = run.undo || {};
+    (run.undo[event.targetId] = run.undo[event.targetId] || []).push(event.record);
+    return;
+  }
+  if (event.type === 'rollback' && event.rollback) {
+    run.rollbacks = run.rollbacks || {};
+    run.rollbacks[event.rollback.id] = event.rollback;
   }
 }
 
@@ -1015,8 +1128,10 @@ async function openRunById(id) {
     state.run = run;
     state.view = 'run';
     state.openLogs = new Set();
+    state.rbPlan = null;
     if (run.status === 'running' || run.status === 'pending') connectRun(run.id);
     renderPanel();
+    if (run.status !== 'running' && run.status !== 'pending') loadRollbackPlan();
     return true;
   } catch (err) {
     toast(err.message, true);
@@ -1640,8 +1755,14 @@ function bindEvents() {
       recheck(cardRecheck.dataset.cardRecheck);
       return;
     }
+    const rollbackBtn = event.target.closest('[data-rollback]');
+    if (rollbackBtn) {
+      rollbackTargets([rollbackBtn.dataset.rollback]);
+      return;
+    }
     const act = event.target.closest('[data-act]')?.dataset.act;
-    if (act === 'start') startRun();
+    if (act === 'rollback-all') rollbackTargets([]);
+    else if (act === 'start') startRun();
     else if (act === 'cancel') cancelRun();
     else if (act === 'resume') resumeRun();
     else if (act === 'back') backToProject();

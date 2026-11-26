@@ -6,7 +6,7 @@ import { createGithub } from '../lib/github.js';
 import { tokenFor } from '../lib/credentials.js';
 import { humanBytes } from '../lib/proc.js';
 import { existingFiles, readManifest } from '../lib/build.js';
-import { withDefaults } from './index.js';
+import { withDefaults } from './shared.js';
 
 /**
  * 只负责「发布」：打 tag、推分支、建 Release、把产物传上去。
@@ -195,6 +195,9 @@ const target = {
           const res = await api.exec('git', args);
           if (res.code !== 0) throw new Error(`打 tag 失败（退出码 ${res.code}）`);
           api.log(`tag ${tag} 已创建`);
+          // 回滚要用的记录：新建的能直接删；移动过的只能提示手动挪回去
+          if (state.exists) api.undo({ kind: 'tag-moved', tag, previous: state.pointsTo || '' });
+          else api.undo({ kind: 'tag', tag });
         },
       },
       {
@@ -202,9 +205,11 @@ const target = {
         title: '推送分支',
         async run(innerCtx, api) {
           const git = innerCtx.git;
+          const before = String(git.head || '');
           const args = git.upstream ? ['push', 'origin', 'HEAD'] : ['push', '-u', 'origin', git.branch];
           const res = await api.exec('git', args, { timeoutMs: 600000 });
           if (res.code !== 0) throw new Error(`推送分支失败（退出码 ${res.code}）`);
+          api.undo({ kind: 'branch-push', branch: git.branch, from: before });
         },
       },
       {
@@ -217,6 +222,7 @@ const target = {
           const args = state.exists && !state.isHead ? ['push', '-f', 'origin', ref] : ['push', 'origin', ref];
           const res = await api.exec('git', args, { timeoutMs: 600000 });
           if (res.code !== 0) throw new Error(`推送 tag 失败（退出码 ${res.code}）`);
+          api.undo({ kind: 'remote-tag', tag });
         },
       },
       {
@@ -292,6 +298,7 @@ const target = {
           }
           api.progress(100, files.length ? 'Release 就绪' : '源码 Release 就绪');
           api.link(release.html_url, '查看 Release');
+          api.undo({ kind: 'release', owner: gh.owner, repo: gh.repo, id: release.id, tag, created: !lookup.ok });
         },
       },
     ];
@@ -299,6 +306,86 @@ const target = {
 
   summary() {
     return 'Release 已发布';
+  },
+
+  /**
+   * 回滚：把这次动手做的东西撤掉。
+   * 能自动做的放进 auto（删 Release / 删远端 tag / 删本地 tag），
+   * 会改写远端历史或删别人东西的，只给命令行让人自己决定。
+   */
+  rollback({ ctx, records = [] }) {
+    const gh = ctx.git?.github;
+    const auto = [];
+    const manual = [];
+
+    for (const record of records) {
+      if (record.kind === 'release') {
+        auto.push({
+          label: `删掉 Release ${record.tag}`,
+          run: async ({ client }) => {
+            const res = await client.request(`/repos/${record.owner}/${record.repo}/releases/${record.id}`, {
+              method: 'DELETE',
+            });
+            if (!res.ok && res.status !== 404) throw new Error(`删除 Release 失败：HTTP ${res.status}`);
+          },
+        });
+      }
+    }
+
+    for (const record of records) {
+      if (record.kind === 'remote-tag' && gh) {
+        auto.push({
+          label: `删掉远端 tag ${record.tag}`,
+          run: async ({ client }) => {
+            const res = await client.request(
+              `/repos/${gh.owner}/${gh.repo}/git/refs/tags/${encodeURIComponent(record.tag)}`,
+              { method: 'DELETE' },
+            );
+            if (!res.ok && res.status !== 404 && res.status !== 422) {
+              throw new Error(`删除远端 tag 失败：HTTP ${res.status}`);
+            }
+          },
+        });
+      }
+    }
+
+    for (const record of records) {
+      if (record.kind === 'tag') {
+        auto.push({
+          label: `删掉本地 tag ${record.tag}`,
+          run: async ({ exec }) => {
+            const res = await exec('git', ['tag', '-d', record.tag]);
+            if (res.code !== 0) throw new Error('删除本地 tag 失败（tag 不存在可以忽略）');
+          },
+        });
+      }
+    }
+
+    for (const record of records) {
+      if (record.kind === 'tag-moved') {
+        manual.push(
+          `tag ${record.tag} 原本指向 ${String(record.previous || '').slice(0, 7)}，这次被挪到了新提交。要还原就自己执行：git tag -f ${record.tag} ${
+            String(record.previous || '').slice(0, 7) || '<旧提交>'
+          } && git push -f origin refs/tags/${record.tag}`,
+        );
+      }
+      if (record.kind === 'branch-push') {
+        manual.push(
+          `分支 ${record.branch} 已经推到远端（推之前是 ${String(record.from || '').slice(0, 7) || '空'}）。要撤回就自己执行：git push origin ${
+            String(record.from || '').slice(0, 7) || '<旧提交>'
+          }:${record.branch} --force —— 这会改写远端历史，确认没人拉过再动。`,
+        );
+      }
+    }
+
+    return {
+      canAuto: auto.length > 0,
+      auto,
+      manual,
+      note: auto.length
+        ? '会自动删掉这次创建的 Release 与 tag；远端分支的改动只给命令，不替你强推。'
+        : '这次没有产生能自动撤销的东西，按下面手动处理。',
+    };
   },
 };
 

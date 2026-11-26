@@ -2,6 +2,7 @@ import build from './build.js';
 import market from './market.js';
 import npm from './npm.js';
 import githubRelease from './github-release.js';
+import { withDefaults } from './shared.js';
 
 /**
  * 发布目标注册表 —— 数组顺序就是界面上的顺序，也是执行顺序。
@@ -34,15 +35,7 @@ export function detectAll(ctx) {
   return targets.map((target) => ({ id: target.id, title: target.title, ...safeDetect(target, ctx) }));
 }
 
-/** 字段定义 → 一份完整选项（缺省值来自适配器） */
-export function withDefaults(fields, options) {
-  const out = {};
-  for (const field of fields || []) {
-    const given = options?.[field.key];
-    out[field.key] = given === undefined || given === null || given === '' ? field.default : given;
-  }
-  return out;
-}
+export { withDefaults };
 
 export async function resolveFields(target, ctx) {
   const fields = await target.fields(ctx);

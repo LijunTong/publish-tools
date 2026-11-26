@@ -959,3 +959,65 @@ textarea.control.code {
 .run-group.cancelled .run-group-state { color: var(--amber); }
 .run-group .timeline { margin-top: 2px; }
 .run-group-links { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 2px 0 26px; }
+
+/* -------------------------------- 回滚 -------------------------------- */
+.rollback {
+  margin-top: 10px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: rgba(148, 163, 184, 0.04);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rollback.running { border-color: rgba(56, 189, 248, 0.4); }
+.rollback.done { border-color: rgba(34, 197, 94, 0.3); background: rgba(34, 197, 94, 0.05); }
+.rollback.failed { border-color: rgba(248, 113, 113, 0.42); background: rgba(248, 113, 113, 0.05); }
+.rb-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.rb-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+.rb-title.warn {
+  color: var(--amber);
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.34);
+}
+.rollback.failed .rb-title {
+  color: var(--red);
+  background: rgba(248, 113, 113, 0.12);
+  border-color: rgba(248, 113, 113, 0.32);
+}
+.rollback.running .rb-title {
+  color: var(--blue);
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.32);
+}
+.rb-note { font-size: 11.5px; color: var(--text-mute); }
+.rb-items { display: flex; flex-direction: column; gap: 4px; }
+.rb-item { display: flex; align-items: baseline; gap: 7px; font-size: 12px; color: var(--text-dim); }
+.rb-item .rb-mark { width: 12px; flex: none; text-align: center; color: var(--text-mute); }
+.rb-item.done .rb-mark { color: var(--accent); }
+.rb-item.failed .rb-mark { color: var(--red); }
+.rb-item.running .rb-mark { color: var(--blue); }
+.rb-item-error { color: var(--red); font-size: 11.5px; }
+.rb-error { font-size: 12px; color: var(--red); }
+.rb-manual-title { font-size: 11.5px; color: var(--text-mute); }
+.rb-manual {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.55;
+}
+.rb-manual code { font-family: var(--mono); font-size: 11.5px; }
+.rb-btn { align-self: flex-start; }

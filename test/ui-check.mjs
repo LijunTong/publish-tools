@@ -1,5 +1,7 @@
 // 用 Chrome DevTools Protocol 驱动无头浏览器，真点一遍界面（无第三方依赖，Node 26 自带 WebSocket）
 import { spawn } from 'node:child_process';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const PORT = 9333;
@@ -246,6 +248,67 @@ check(
   runId !== '' && grouped?.count >= 1 && grouped.titles.every(Boolean) && grouped.stepsInside.every((n) => n > 0),
   `${runId || '没有历史运行'}｜${grouped?.count} 组：${(grouped?.titles || []).join(' / ') || '无'}（${(grouped?.states || []).join(' / ') || '无'}）`,
 );
+
+// 8) 回滚：失败运行里，有副作用的组各自显示回滚区块，npm 只给手动命令
+const RB_ID = 'uicheckrollback';
+const runFile = path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${RB_ID}.json`);
+await mkdir(path.dirname(runFile), { recursive: true });
+await writeFile(
+  runFile,
+  JSON.stringify({
+    id: RB_ID,
+    dir: 'E:\\AIAgentWorkspace\\Project\\Something',
+    name: 'Something',
+    version: '1.0.4',
+    bump: 'none',
+    targetIds: ['github-release', 'npm'],
+    status: 'failed',
+    error: '发布到 npm：不是 Node 项目',
+    startedAt: new Date().toISOString(),
+    endedAt: new Date().toISOString(),
+    links: [],
+    steps: [
+      { key: 'github-release/preflight', title: '发布前检查', targetId: 'github-release', targetTitle: '发布 GitHub Release', status: 'done', logs: [] },
+      { key: 'github-release/release', title: '创建 Release 并上传', targetId: 'github-release', targetTitle: '发布 GitHub Release', status: 'done', logs: [] },
+      { key: 'npm/publish', title: '上传到 npm', targetId: 'npm', targetTitle: '发布到 npm', status: 'failed', logs: [], error: 'npm publish 失败' },
+    ],
+    undo: {
+      'github-release': [
+        { kind: 'tag', tag: 'v1.0.4' },
+        { kind: 'remote-tag', tag: 'v1.0.4' },
+        { kind: 'release', owner: 'LijunTong', repo: 'Something', id: 1, tag: 'v1.0.4', created: true },
+      ],
+      npm: [{ kind: 'npm-publish', name: 'Something', version: '1.0.4' }],
+    },
+    rollbacks: {},
+  }),
+);
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/#run/` + RB_ID)}; true`);
+await sleep(5000);
+const rb = await evaluate(
+  ws,
+  `(() => {
+    const blocks = [...document.querySelectorAll('.rollback')];
+    return {
+      blocks: blocks.length,
+      titles: blocks.map((el) => el.querySelector('.rb-title')?.innerText?.trim() || ''),
+      buttons: blocks.map((el) => (el.querySelector('.rb-btn')?.innerText || '').trim()),
+      manual: blocks.map((el) => [...el.querySelectorAll('.rb-manual li')].map((li) => li.innerText.trim())),
+      resultBtn: [...document.querySelectorAll('.result-card button')].some((b) => /回滚这次发布/.test(b.innerText || '')),
+    };
+  })()`,
+);
+check(
+  '失败运行能回滚，手动步骤会照实写出来',
+  rb?.blocks >= 2 &&
+    rb.titles.some((t) => /可以撤销/.test(t)) &&
+    rb.titles.some((t) => /撤不回来/.test(t)) &&
+    rb.buttons.some((b) => /回滚这个平台/.test(b)) &&
+    (rb.manual || []).some((list) => list.some((line) => /npm unpublish/.test(line))) &&
+    rb.resultBtn === true,
+  `区块 ${rb?.blocks}：${(rb?.titles || []).join(' / ')}｜按钮 ${(rb?.buttons || []).join(' / ')}｜手动 ${(rb?.manual || []).map((l) => l.length).join(',')} 条｜结果卡按钮 ${rb?.resultBtn}`,
+);
+await rm(runFile, { force: true });
 
 const failed = results.filter((item) => !item.ok);
 console.log(`\n${results.length - failed.length}/${results.length} 通过`);

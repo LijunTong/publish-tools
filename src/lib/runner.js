@@ -12,6 +12,7 @@ import { tokenFor, clearCredentialCache } from './credentials.js';
 import { createGithub } from './github.js';
 import { getTarget, targets, withDefaults } from '../targets/index.js';
 import { pushRecent } from './settings.js';
+import { undoBuckets, versionRollbackSpec } from './rollback.js';
 
 const MAX_LOG_LINES = 600;
 const MAX_HISTORY = 100;
@@ -41,6 +42,9 @@ function serialize(run) {
     steps: run.steps,
     ctxState: run.ctxState,
     percent: run.percent,
+    // 每个平台做过的副作用（回滚要用），以及已经执行过的回滚结果
+    undo: run.undo || {},
+    rollbacks: run.rollbacks || {},
   };
 }
 
@@ -78,6 +82,8 @@ async function loadRun(id) {
     const data = JSON.parse(raw);
     const run = {
       ...data,
+      undo: data.undo && typeof data.undo === 'object' ? data.undo : {},
+      rollbacks: data.rollbacks && typeof data.rollbacks === 'object' ? data.rollbacks : {},
       emitter: new EventEmitter(),
       controller: new AbortController(),
       dirty: false,
@@ -164,6 +170,16 @@ function makeApi(run, step, ctx, options) {
         timeoutMs: opts.timeoutMs || 3600000,
         onLine: (text, stream) => pushLog(run, step, text, stream === 'stderr' ? 'warn' : 'out'),
       }),
+    // 记下这一步在外部世界做了什么，失败后要回滚就靠这些记录
+    undo: (record) => {
+      const bucket = step.targetId || 'version';
+      if (!run.undo[bucket]) run.undo[bucket] = [];
+      const item = { ...record, at: new Date().toISOString() };
+      run.undo[bucket].push(item);
+      run.dirty = true;
+      scheduleSave(run);
+      emit(run, { type: 'undo', targetId: bucket, record: item });
+    },
     // 打包输出放平台自己的目录，不弄脏用户项目
     outDir: path.join(DATA_DIR, 'build', run.id),
     token: tokenFor,
@@ -210,9 +226,12 @@ async function bumpVersion(ctx, run, api) {
     ctx.version = next.version;
     if (ctx.info) ctx.info.version = next.version;
     api.log(`版本号 → ${next.version}（这个项目用 git tag 记版本，不改文件）`);
+    // 没有文件可还原，回滚时只剩「删掉 tag」这件事，记一条说明
+    api.undo({ kind: 'version-tag', previous: current, next: next.version });
     return { version: next.version, file: '', changed: false };
   }
 
+  const prevHead = ctx.git?.head || '';
   const written = await writeVersion(ctx.dir, profile, next.version);
   if (!written.ok) throw new Error(written.reason);
   ctx.version = next.version;
@@ -226,10 +245,26 @@ async function bumpVersion(ctx, run, api) {
   const shown = written.file ? path.relative(ctx.dir, written.file) || path.basename(written.file) : '';
   api.log(`版本号 ${current || '(空)'} → ${next.version}${shown ? `（改了 ${shown}）` : ''}`);
 
+  let commitSha = '';
   if (ctx.git?.isRepo) {
     const commit = await api.exec('git', ['commit', '-am', `chore(release): v${next.version}`]);
     if (commit.code !== 0) throw new Error('提交版本号失败（git commit）');
     api.log('已提交版本号');
+    const head = await api.exec('git', ['rev-parse', 'HEAD']);
+    commitSha = head.code === 0 ? head.stdout.trim() : '';
+  }
+
+  if (written.changed) {
+    // 记下这次改了什么，回滚时把版本文件恢复成原样
+    api.undo({
+      kind: 'version-file',
+      file: written.file,
+      previous: current,
+      next: next.version,
+      commit: commitSha,
+      prevHead,
+      source: 'file',
+    });
   }
   return { version: next.version, file: written.file, changed: written.changed };
 }
@@ -407,6 +442,173 @@ async function buildPlan(ctx, run) {
   return plan;
 }
 
+
+/* -------------------------------- 回滚 ---------------------------------- */
+
+function rollbackOrder(run, ids = []) {
+  const buckets = undoBuckets(run);
+  const wanted = Array.isArray(ids) && ids.length ? ids.filter((id) => buckets.includes(id)) : buckets;
+  // 平台按注册表顺序倒过来撤；版本号放最后（它要看 git 状态）
+  const ordered = targets
+    .map((target) => target.id)
+    .filter((id) => wanted.includes(id))
+    .reverse();
+  if (wanted.includes('version')) ordered.push('version');
+  return ordered;
+}
+
+function rollbackSpecFor(run, ctx, id) {
+  const records = [...(run.undo?.[id] || [])];
+  if (id === 'version') return versionRollbackSpec(ctx, records);
+  const target = getTarget(id);
+  if (!target || typeof target.rollback !== 'function') {
+    return { canAuto: false, auto: [], manual: ['这个平台没有提供回滚方式。'], note: '' };
+  }
+  return target.rollback({ ctx, run, records, version: run.version });
+}
+
+function rollbackHelpers(run, ctx, token, log, signal) {
+  const client = token ? createGithub(token) : null;
+  return {
+    ctx,
+    run,
+    client,
+    log,
+    exec: (command, args = [], opts = {}) =>
+      runProcess({
+        command,
+        args,
+        cwd: ctx.dir || run.dir,
+        signal,
+        timeoutMs: opts.timeoutMs || 600000,
+        onLine: (line, stream) => log(line, stream === 'stderr' ? 'warn' : 'out'),
+      }),
+  };
+}
+
+/** 只算不执行：界面据此决定显示「回滚这个平台」还是「手动步骤」。 */
+export async function planRollback(runId, ids = []) {
+  const run = await openRunIfPresent(runId);
+  if (!run) return null;
+  const order = rollbackOrder(run, ids);
+  let ctx;
+  try {
+    ctx = await buildContext(run.dir);
+  } catch {
+    ctx = { dir: run.dir, git: null, lang: null };
+  }
+  const items = [];
+  for (const id of order) {
+    const title = id === 'version' ? '版本号' : getTarget(id)?.title || id;
+    let spec;
+    try {
+      spec = await rollbackSpecFor(run, ctx, id);
+    } catch (err) {
+      spec = { canAuto: false, auto: [], manual: [], note: '', error: err?.message || String(err) };
+    }
+    items.push({
+      id,
+      title,
+      canAuto: Boolean(spec.canAuto),
+      count: (spec.auto || []).length,
+      manual: (spec.manual || []).map(String),
+      note: spec.note || '',
+      error: spec.error || '',
+      done: run.rollbacks?.[id]?.status || '',
+    });
+  }
+  return { items, undo: undoBuckets(run) };
+}
+
+/** 执行回滚。每个平台单独一段，出错只影响自己那一段。 */
+export async function rollbackRun(runId, ids = []) {
+  const run = await openRunIfPresent(runId);
+  if (!run) return null;
+  const order = rollbackOrder(run, ids);
+  if (!order.length) throw new Error('这次运行没有记录到可以回滚的改动');
+  let ctx;
+  try {
+    ctx = await buildContext(run.dir);
+  } catch {
+    ctx = { dir: run.dir, git: null, lang: null };
+  }
+  const token = await tokenFor('github').catch(() => '');
+  // 回滚不跟着原来的取消信号走：已经失败的运行，信号可能已经中止了
+  const controller = new AbortController();
+
+  for (const id of order) {
+    const title = id === 'version' ? '版本号' : getTarget(id)?.title || id;
+    const state = {
+      id,
+      title,
+      status: 'running',
+      canAuto: false,
+      note: '',
+      manual: [],
+      items: [],
+      logs: [],
+      error: '',
+      startedAt: new Date().toISOString(),
+      endedAt: '',
+    };
+    if (!run.rollbacks) run.rollbacks = {};
+    run.rollbacks[id] = state;
+    emit(run, { type: 'rollback', rollback: state });
+    saveRunNow(run);
+
+    const log = (text, level = 'info') => {
+      const entry = { at: Date.now(), level, text: String(text ?? '') };
+      state.logs.push(entry);
+      emit(run, { type: 'rollback-log', targetId: id, entry });
+    };
+    const helpers = rollbackHelpers(run, ctx, token, log, controller.signal);
+
+    let spec;
+    try {
+      spec = await rollbackSpecFor(run, ctx, id);
+    } catch (err) {
+      spec = { canAuto: false, auto: [], manual: [], note: '', error: err?.message || String(err) };
+    }
+    state.canAuto = Boolean(spec.canAuto);
+    state.note = spec.note || '';
+    state.manual = (spec.manual || []).map(String);
+    state.items = (spec.auto || []).map((item) => ({ label: item.label, status: 'pending', error: '' }));
+    if (spec.error) {
+      state.status = 'failed';
+      state.error = spec.error;
+      log(spec.error, 'error');
+    } else if (!state.items.length) {
+      log('没有能自动执行的步骤，按手动步骤处理', 'warn');
+    }
+
+    for (let index = 0; index < (spec.auto || []).length && state.status === 'running'; index += 1) {
+      const item = state.items[index];
+      item.status = 'running';
+      emit(run, { type: 'rollback', rollback: state });
+      try {
+        await spec.auto[index].run(helpers);
+        item.status = 'done';
+        log(`✓ ${item.label}`);
+      } catch (err) {
+        item.status = 'failed';
+        item.error = err?.message || String(err);
+        state.status = 'failed';
+        state.error = item.error;
+        log(`✗ ${item.label}：${item.error}`, 'error');
+      }
+      emit(run, { type: 'rollback', rollback: state });
+      saveRunNow(run);
+    }
+
+    if (state.status === 'running') state.status = 'done';
+    state.endedAt = new Date().toISOString();
+    emit(run, { type: 'rollback', rollback: state });
+    saveRunNow(run);
+  }
+
+  return publicView(run);
+}
+
 function finalize(run) {
   run.live = false;
   run.dirty = true;
@@ -468,6 +670,8 @@ export async function createRun(body = {}) {
     steps: [],
     ctxState: {},
     percent: 0,
+    undo: {},
+    rollbacks: {},
     emitter: new EventEmitter(),
     controller: new AbortController(),
     dirty: true,

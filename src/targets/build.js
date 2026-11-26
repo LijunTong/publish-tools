@@ -1,9 +1,9 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { humanDuration } from '../lib/proc.js';
 import { buildDirFor, collectArtifacts, existingFiles, readManifest, runCommandStep, writeManifest } from '../lib/build.js';
 import { defaultVars, expandPlaceholders, resolveRecipe, resolveRecipeArtifacts, resolveRecipes, scriptRecipe } from '../lib/languages.js';
-import { withDefaults } from './index.js';
+import { withDefaults } from './shared.js';
 
 /**
  * 打包目标：跟语言无关，只认「语言档案里的 recipe」。
@@ -136,6 +136,7 @@ export default {
           if (!version) api.log('没读到版本号：{version} 会是空的，产物名可能不对', 'warn');
           api.log(`打包方式：${recipeLabel(recipe)}（${commands.length} 条命令）`);
           api.log(`产物目录：${api.outDir}`);
+          api.undo({ kind: 'build-dir', dir: api.outDir });
           // 打包命令常常要求输出目录已经存在（npm pack 就是这样）
           await mkdir(api.outDir, { recursive: true });
           api.progress(100, '目录已就绪');
@@ -196,6 +197,26 @@ export default {
     });
 
     return steps;
+  },
+
+  /** 回滚：打包只落在平台自己的目录里，删掉就行，不碰用户项目。 */
+  rollback({ records = [] }) {
+    const auto = [];
+    for (const record of records) {
+      if (record.kind !== 'build-dir') continue;
+      auto.push({
+        label: '删掉这次的打包产物目录',
+        run: async () => {
+          await rm(record.dir, { recursive: true, force: true });
+        },
+      });
+    }
+    return {
+      canAuto: auto.length > 0,
+      auto,
+      manual: [],
+      note: auto.length ? '产物在平台目录里，删掉不影响项目本身。' : '这次没有需要清理的产物。',
+    };
   },
 };
 

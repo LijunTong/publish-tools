@@ -8,7 +8,7 @@ import { patchSettings } from './api/settings.js';
 import { browseDirs } from './api/browse.js';
 import { openProject, closeProject, readProjectScript, saveProjectScript, previewProjectScript } from './api/projects.js';
 import { inspectProject } from './api/inspect.js';
-import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents } from './api/run.js';
+import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents, planRollback, rollbackRun } from './api/run.js';
 import { listHistory } from './api/history.js';
 import { listLanguagesPayload, saveLanguage, resetLanguage, toggleLanguage, testLanguage } from './api/languages.js';
 
@@ -126,6 +126,13 @@ async function handleApi(req, res, url) {
     }
     if (action === '/resume' && method === 'POST') {
       return sendJson(res, 200, await resumeRun(runId));
+    }
+    if (action === '/rollback' && method === 'GET') {
+      return sendJson(res, 200, (await planRollback(runId)) || { items: [], undo: [] });
+    }
+    if (action === '/rollback' && method === 'POST') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      return sendJson(res, 200, { ok: true, run: await rollbackRun(runId, body.targets || []) });
     }
   }
 

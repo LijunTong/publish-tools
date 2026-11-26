@@ -1,6 +1,6 @@
 import { inspectNpmPackage, versionExists, publishToNpm, REGISTRY } from '../vendor/market/npm.js';
 import { humanBytes } from '../lib/proc.js';
-import { withDefaults } from './index.js';
+import { withDefaults } from './shared.js';
 
 export function npmFields(ctx) {
   const scoped = String(ctx.pkg?.name || '').startsWith('@');
@@ -118,9 +118,31 @@ const target = {
             }
           }
           api.link(`https://www.npmjs.com/package/${info.name}/v/${info.version}`, '查看 npm 包');
+          api.undo({ kind: 'npm-publish', name: info.name, version: info.version });
         },
       },
     ];
+  },
+
+  /**
+   * 回滚：npm 没有「撤销发布」的接口，只能 unpublish；
+   * 它有 72 小时限制、还可能被别的包依赖，所以只给命令，不自动执行。
+   */
+  rollback({ records = [] }) {
+    const manual = [];
+    for (const record of records) {
+      if (record.kind !== 'npm-publish') continue;
+      manual.push(
+        `npm unpublish ${record.name}@${record.version} —— 发布后 72 小时内、且没有别的包依赖这个版本才允许删；`,
+        `不确定就先打标记：npm deprecate ${record.name}@${record.version} "这个版本有问题，请用新版本"`,
+      );
+    }
+    return {
+      canAuto: false,
+      auto: [],
+      manual,
+      note: 'npm 的包一旦发出去就撤不干净，只能 unpublish 或 deprecate，必须你自己执行。',
+    };
   },
 
   summary() {

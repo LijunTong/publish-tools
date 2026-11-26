@@ -115,6 +115,35 @@ export default {
 - 界面上的「编辑脚本」弹窗调 `POST /api/build/preview`：只做占位符展开和 glob 匹配，
   **不执行命令**，所以能实时显示「会跑哪些命令 / 产物落在哪 / 磁盘上已经有什么」。
 
+## 回滚契约（`rollback`）
+
+发布失败时平台会问每个「动过外部世界」的目标怎么撤。适配器在动手那一步先登记副作用：
+
+```js
+api.undo({ kind: 'remote-tag', tag });   // 记在 step.targetId 这个桶里
+```
+
+记录随运行档案落盘（`run.undo[targetId]`），然后由适配器自己声明撤回方式：
+
+```js
+rollback({ ctx, run, records, version }) => ({
+  canAuto: true,                       // 能不能一键撤
+  auto: [{ label: '删掉远端 tag', run: async ({ client, exec, log, ctx }) => {…} }],
+  manual: ['git push origin abcdef0:master --force'],  // 只能人自己执行
+  note: '会删掉这次创建的 Release 与 tag；远端分支的改动只给命令，不替你强推。',
+})
+```
+
+约定（很重要）：
+
+- **只自动做安全的事**。删自己刚建的 Release / tag、删平台自己的产物目录、关掉自己开的 PR，可以自动；
+  改写远端历史、删别人的东西、`npm unpublish` 这类一律只写进 `manual`。
+- `records` 是按顺序记录的副作用，撤回时**倒序**执行；单个 `auto[].run` 抛错只把这一项标失败，继续撤后面的。
+- 能证明「安全」时才硬重置：版本号还原优先 `git reset --hard prevHead`（仅在发布提交仍是 HEAD 且工作区干净时），
+  否则用语言档案的规则写回旧版本再补一次提交。实现见 `src/lib/rollback.js`。
+- `run.rollbacks[targetId]` 存回滚结果（status / items / logs / error），同一个 run 上可以反复撤，
+  回滚用的 `AbortController` 和原运行分开，所以原运行被取消也能回滚。
+
 ## 语言档案（打包方式从哪来）
 
 平台不写死任何语言的打包命令。`ctx.lang.profile` 是一份纯数据档案，里面有

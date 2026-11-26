@@ -11,7 +11,7 @@ import { buildEntry, entryFileName, ENTRY_DIR } from '../vendor/market/entry.js'
 import { submitEntry, UPSTREAM } from '../vendor/market/submit.js';
 import { createGithub } from '../lib/github.js';
 import { tokenFor } from '../lib/credentials.js';
-import { withDefaults } from './index.js';
+import { withDefaults } from './shared.js';
 
 const CATEGORY_LABELS = {
   agi: '通用智能',
@@ -231,9 +231,48 @@ const target = {
           });
           api.link(result.url, '查看 Pull Request');
           api.log(`PR 已创建：${result.url}`);
+          const number = Number((/\/pull\/(\d+)/.exec(result.url || '') || [])[1] || 0);
+          api.undo({ kind: 'pr', url: result.url, number, fork: result.fork || '', branch: result.branch || '' });
         },
       },
     ];
+  },
+
+  /**
+   * 回滚：把这次开的 PR 关掉（能自动做）；
+   * 分支和 fork 留在你自己的账号下，要不要删只给命令。
+   */
+  rollback({ records = [] }) {
+    const auto = [];
+    const manual = [];
+    for (const record of records) {
+      if (record.kind !== 'pr') continue;
+      if (record.number) {
+        auto.push({
+          label: `关掉 Pull Request #${record.number}`,
+          run: async ({ client }) => {
+            const res = await client.request(`/repos/${UPSTREAM}/pulls/${record.number}`, {
+              method: 'PATCH',
+              body: { state: 'closed' },
+            });
+            if (!res.ok && res.status !== 404) throw new Error(`关闭 PR 失败：HTTP ${res.status}`);
+          },
+        });
+      } else {
+        manual.push(`PR 地址：${record.url}（没解析到编号，去网页上手动关掉）`);
+      }
+      if (record.branch) {
+        manual.push(
+          `这次用的分支 ${record.branch} 还在你的 fork 上，想清掉就执行：git push ${record.fork || '<你的 fork>'} --delete ${record.branch}`,
+        );
+      }
+    }
+    return {
+      canAuto: auto.length > 0,
+      auto,
+      manual,
+      note: auto.length ? '自动关闭 PR；fork 和分支留给你自己决定要不要删。' : '没有找到能自动撤销的 PR。',
+    };
   },
 
   summary(result) {
