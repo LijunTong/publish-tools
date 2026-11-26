@@ -310,6 +310,77 @@ check(
 );
 await rm(runFile, { force: true });
 
+// 打包完暂停：界面上要能把文件勾掉，再点「继续发布」
+const pickDir = path.join(process.cwd(), 'tmp', 'uicheck-pick');
+await mkdir(pickDir, { recursive: true });
+await writeFile(path.join(pickDir, 'package.json'), JSON.stringify({ name: 'uicheck-pick', version: '0.1.0', private: true }, null, 2), 'utf8');
+await writeFile(path.join(pickDir, 'a.txt'), 'a', 'utf8');
+await writeFile(path.join(pickDir, 'b.txt'), 'b', 'utf8');
+const post = (url, data) => fetch(`${BASE}${url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }).then((res) => res.json());
+await post('/api/projects/open', { dir: pickDir });
+await post('/api/projects/script', { dir: pickDir, script: { commands: [], artifacts: ['*.txt'] } });
+const startedRun = await post('/api/run', { dir: pickDir, targets: ['build', 'npm'], bump: 'none', options: { build: { recipe: 'project' } } });
+const pickRunId = startedRun.runId;
+let picking = null;
+for (let i = 0; i < 60; i += 1) {
+  await sleep(300);
+  const snap = await fetch(`${BASE}/api/run/${pickRunId}`).then((res) => res.json());
+  if (snap.status === 'waiting') {
+    picking = snap;
+    break;
+  }
+}
+check('打包完会停下来等挑产物', picking?.status === 'waiting' && picking?.waiting?.files?.length === 2, `状态 ${picking?.status}，${picking?.waiting?.files?.length} 个文件`);
+
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/#run/${pickRunId}`)}`);
+await sleep(1800);
+const pick = await evaluate(
+  ws,
+  `(() => {
+    const card = document.querySelector('.pick-card');
+    return {
+      hasCard: Boolean(card),
+      title: card?.querySelector('.pick-title')?.innerText?.trim() || '',
+      boxes: card ? card.querySelectorAll('input[data-pick]').length : 0,
+      checked: card ? [...card.querySelectorAll('input[data-pick]')].filter((el) => el.checked).length : 0,
+      count: card?.querySelector('[data-pick-count]')?.innerText?.trim() || '',
+      hasConfirm: Boolean(card?.querySelector('[data-act=pick-confirm]')),
+      hasAll: Boolean(card?.querySelector('[data-act=pick-all]')),
+      hasNone: Boolean(card?.querySelector('[data-act=pick-none]')),
+    };
+  })()`,
+);
+check(
+  '挑产物卡片：默认全选、能全选/全不选、有继续按钮',
+  pick?.hasCard && pick.title.includes('挑一下') && pick.boxes === 2 && pick.checked === 2 && /2 \/ 2/.test(pick.count) && pick.hasConfirm && pick.hasAll && pick.hasNone,
+  `${pick?.title}｜${pick?.boxes} 个勾选框，默认选 ${pick?.checked}｜${pick?.count}｜继续 ${pick?.hasConfirm}`,
+);
+
+const afterNone = await evaluate(
+  ws,
+  `(() => {
+    document.querySelector('[data-act=pick-none]')?.click();
+    return document.querySelector('[data-pick-count]')?.innerText?.trim() || '';
+  })()`,
+);
+check('点「全不选」计数会变成 0', /0 \/ 2/.test(afterNone || ''), `计数 ${afterNone}`);
+
+await evaluate(ws, `document.querySelector('[data-act=pick-all]')?.click()`);
+await sleep(150);
+const afterAll = await evaluate(ws, `document.querySelector('[data-pick-count]')?.innerText?.trim() || ''`);
+check('点「全选」又回到全选', /2 \/ 2/.test(afterAll || ''), `计数 ${afterAll}`);
+
+await evaluate(ws, `document.querySelector('[data-act=pick-confirm]')?.click()`);
+await sleep(2500);
+const afterPick = await fetch(`${BASE}/api/run/${pickRunId}`).then((res) => res.json());
+check('点「继续发布」后运行不再停在等待', afterPick.status !== 'waiting' && Array.isArray(afterPick.choices?.artifacts) && afterPick.choices.artifacts.length === 2, `状态 ${afterPick.status}，选了 ${afterPick.choices?.artifacts?.length} 个`);
+
+await post('/api/projects/close', { dir: pickDir });
+await rm(path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${pickRunId}.json`), { force: true });
+await rm(path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'build', pickRunId), { recursive: true, force: true });
+await rm(pickDir, { recursive: true, force: true });
+await fetch(`${BASE}/api/history`).catch(() => null);
+
 const failed = results.filter((item) => !item.ok);
 console.log(`\n${results.length - failed.length}/${results.length} 通过`);
 ws.close();

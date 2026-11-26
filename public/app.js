@@ -662,6 +662,7 @@ function renderRun(panel) {
     done: '已完成',
     failed: '失败',
     cancelled: '已取消',
+    waiting: '等你挑产物',
   }[run.status] || run.status;
 
   const cancelBtn =
@@ -793,6 +794,8 @@ function renderRun(panel) {
         <button class="btn btn-ghost btn-sm" data-act="back">回到项目</button>
       </div>
     </div>`;
+  } else if (run.status === 'waiting') {
+    result = '';
   } else if (run.status === 'cancelled') {
     result = `<div class="result-card">
       <div class="result-title">已取消</div>
@@ -819,8 +822,66 @@ function renderRun(panel) {
     <div class="progress-line"><i style="width:${Number(run.percent) || 0}%"></i></div>
     <div class="section-label">步骤</div>
     <div class="run-groups">${groupsHtml}</div>
+    ${pickHtml(run)}
     ${result}
   </div>`;
+}
+
+
+/** 打包完停下来挑产物：默认全选，勾掉的就不传 */
+function pickHtml(run) {
+  if (run.status !== 'waiting' || run.waiting?.kind !== 'artifacts') return '';
+  const files = Array.isArray(run.waiting.files) ? run.waiting.files : [];
+  if (!files.length) return '';
+  const items = files
+    .map(
+      (file) =>
+        `<label class="pick-item"><input type="checkbox" data-pick data-path="${esc(file)}" checked /><span class="pick-name">${esc(relTo(run.dir, file))}</span></label>`,
+    )
+    .join('');
+  return `<div class="pick-card">
+    <div class="pick-head">
+      <div class="pick-title">挑一下要上传的文件</div>
+      <div class="pick-sub">默认全选当前版本的产物，勾掉的不会传上去。</div>
+    </div>
+    <div class="pick-tools">
+      <button class="btn btn-ghost btn-sm" data-act="pick-all">全选</button>
+      <button class="btn btn-ghost btn-sm" data-act="pick-none">全不选</button>
+      <span class="pick-count" data-pick-count>已选 ${files.length} / ${files.length}</span>
+    </div>
+    <div class="pick-list">${items}</div>
+    <div class="pick-actions">
+      <button class="btn btn-primary" data-act="pick-confirm">继续发布</button>
+      <span class="pick-hint">一个都不勾就是只发源码，不上传附件</span>
+      <button class="btn btn-ghost btn-sm" data-act="back">回到项目</button>
+    </div>
+  </div>`;
+}
+
+function syncPickCount() {
+  const boxes = [...document.querySelectorAll('[data-pick]')];
+  if (!boxes.length) return;
+  const label = document.querySelector('[data-pick-count]');
+  if (label) label.innerText = `已选 ${boxes.filter((box) => box.checked).length} / ${boxes.length}`;
+}
+
+async function submitChoice() {
+  const run = state.run;
+  if (!run) return;
+  const paths = [...document.querySelectorAll('[data-pick]')]
+    .filter((box) => box.checked)
+    .map((box) => box.dataset.path);
+  try {
+    const res = await api(`/api/run/${run.id}/choice`, { method: 'POST', body: { artifacts: paths } });
+    if (res && res.ok === false) {
+      toast(res.error || '没能继续发布', true);
+      return;
+    }
+    toast(paths.length ? `选了 ${paths.length} 个文件，继续发布` : '只发源码，继续发布');
+    await openRunById(run.id);
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 function upsertEvent(event) {
@@ -857,6 +918,17 @@ function upsertEvent(event) {
   if (event.type === 'link' && event.link) {
     run.links = run.links || [];
     if (!run.links.some((item) => item.url === event.link.url)) run.links.push(event.link);
+    return;
+  }
+  if (event.type === 'waiting') {
+    run.waiting = event.waiting || null;
+    if (run.waiting) run.status = 'waiting';
+    return;
+  }
+  if (event.type === 'choice') {
+    run.choices = run.choices || {};
+    run.choices.artifacts = event.artifacts || [];
+    run.waiting = null;
     return;
   }
   if (event.type === 'done') {
@@ -1762,6 +1834,13 @@ function bindEvents() {
     }
     const act = event.target.closest('[data-act]')?.dataset.act;
     if (act === 'rollback-all') rollbackTargets([]);
+    else if (act === 'pick-all') {
+      document.querySelectorAll('[data-pick]').forEach((box) => (box.checked = true));
+      syncPickCount();
+    } else if (act === 'pick-none') {
+      document.querySelectorAll('[data-pick]').forEach((box) => (box.checked = false));
+      syncPickCount();
+    } else if (act === 'pick-confirm') submitChoice();
     else if (act === 'start') startRun();
     else if (act === 'cancel') cancelRun();
     else if (act === 'resume') resumeRun();
@@ -1770,6 +1849,10 @@ function bindEvents() {
   });
 
   $('#panel').addEventListener('change', (event) => {
+    if (event.target.matches('[data-pick]')) {
+      syncPickCount();
+      return;
+    }
     const checkbox = event.target.closest('[data-target]');
     if (checkbox) {
       if (checkbox.checked) {

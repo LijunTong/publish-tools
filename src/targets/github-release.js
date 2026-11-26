@@ -1,4 +1,60 @@
 import { statSync } from 'node:fs';
+
+/**
+ * 推 git 时容易卡住：凭据弹窗、网络半死、被墙。这里统一处理：
+ * - 关掉一切交互式提示，别让进程等人输入；
+ * - 慢于 1KB/s 持续 60 秒就让 git 自己失败；
+ * - 整条命令最多 5 分钟，超时就杀掉，别让界面无限转圈；
+ * - 每 30 秒写一条心跳日志，让人知道它在动还是在等。
+ */
+const GIT_PUSH_ENV = {
+  GIT_TERMINAL_PROMPT: '0',
+  GCM_INTERACTIVE: 'Never',
+  GIT_ASKPASS: 'echo',
+  SSH_ASKPASS: 'echo',
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000',
+  GIT_HTTP_LOW_SPEED_TIME: '60',
+};
+
+const PUSH_TIMEOUT_MS = 300000;
+
+function tailOf(text, lines = 2) {
+  const parts = String(text || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  return parts.slice(-lines).join(' ');
+}
+
+async function pushWithProgress(api, args, label) {
+  const started = Date.now();
+  const beat = setInterval(() => {
+    const secs = Math.round((Date.now() - started) / 1000);
+    api.log(`还在${label}… 已经 ${secs} 秒（超过 ${PUSH_TIMEOUT_MS / 60000} 分钟会判失败）`, 'warn');
+  }, 30000);
+  beat.unref?.();
+  try {
+    return await api.exec('git', ['push', '--progress', ...args], {
+      timeoutMs: PUSH_TIMEOUT_MS,
+      env: GIT_PUSH_ENV,
+    });
+  } finally {
+    clearInterval(beat);
+  }
+}
+
+export function pushFailure(res, label) {
+  const tail = tailOf(res.stderr || res.stdout || '');
+  if (res.killed) return `${label}超时：${PUSH_TIMEOUT_MS / 60000} 分钟没推完，已经中断（网络看起来卡住了）。网络恢复后点「从断点继续」。`;
+  if (/could not read Username|Authentication failed|Permission denied|403/i.test(tail)) {
+    return `${label}失败：这台机器没有可用的 git 凭据（先在终端 gh auth login 或配好 credential manager）。${tail}`;
+  }
+  if (/low speed|Operation timed out|Connection timed out|RPC failed|early EOF|unexpected disconnect/i.test(tail)) {
+    return `${label}失败：网络太慢或连接被断开。${tail}`;
+  }
+  return `${label}失败（退出码 ${res.code}）${tail ? `：${tail}` : ''}`;
+}
+
 import path from 'node:path';
 import releaseNotes from '../vendor/release/release-notes.cjs';
 import { tagState } from '../lib/git.js';
@@ -207,8 +263,8 @@ const target = {
           const git = innerCtx.git;
           const before = String(git.head || '');
           const args = git.upstream ? ['push', 'origin', 'HEAD'] : ['push', '-u', 'origin', git.branch];
-          const res = await api.exec('git', args, { timeoutMs: 600000 });
-          if (res.code !== 0) throw new Error(`推送分支失败（退出码 ${res.code}）`);
+          const res = await pushWithProgress(api, args, '推送分支');
+          if (res.code !== 0 || res.killed) throw new Error(pushFailure(res, '推送分支'));
           api.undo({ kind: 'branch-push', branch: git.branch, from: before });
         },
       },
@@ -220,8 +276,8 @@ const target = {
           const state = await tagState(innerCtx.dir, tag);
           const ref = `refs/tags/${tag}`;
           const args = state.exists && !state.isHead ? ['push', '-f', 'origin', ref] : ['push', 'origin', ref];
-          const res = await api.exec('git', args, { timeoutMs: 600000 });
-          if (res.code !== 0) throw new Error(`推送 tag 失败（退出码 ${res.code}）`);
+          const res = await pushWithProgress(api, args, '推送 tag');
+          if (res.code !== 0 || res.killed) throw new Error(pushFailure(res, '推送 tag'));
           api.undo({ kind: 'remote-tag', tag });
         },
       },
@@ -238,7 +294,12 @@ const target = {
 
           // 产物只从「打包」写下的清单里拿，这里不跑任何打包命令
           const manifest = await readManifest(innerCtx.runId);
-          const files = manifest ? existingFiles(manifest.files || []) : [];
+          // 用户在「挑产物」那一步选过的文件优先；没选过（没开开关）就全传
+          const selected = Array.isArray(manifest?.selected) ? manifest.selected : null;
+          const files = manifest ? existingFiles(selected || manifest.files || []) : [];
+          if (manifest && selected && selected.length !== (manifest.files || []).length) {
+            api.log(`你挑了 ${files.length} 个文件，清单里一共 ${(manifest.files || []).length} 个`);
+          }
           if (files.length) {
             api.log(`使用「${manifest.recipeLabel || '打包'}」的 ${files.length} 个产物`);
           } else {

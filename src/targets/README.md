@@ -72,9 +72,13 @@ export default {
 | `api.link(url, label)` | 记一条结果链接，完成后展示 |
 | `api.exec(cmd, args, opts?)` | 跑子进程，输出实时进日志；返回 `{ code, stdout, stderr }` |
 | `api.runLine(line, opts?)` | 跑一整行命令（可以有 `&&`），输出实时进日志；默认超时 1 小时 |
+| `api.wait({ kind, files, outDir })` | 停下来等用户做选择（目前只有 `kind: 'artifacts'`）：运行状态变 `waiting`，用户选完写回清单再自动续跑 |
 | `api.outDir` | 本次运行专属的临时产物目录（`.data/build/<运行 id>`），对应占位符 `{out}` |
 | `api.token(provider)` | 取凭据（自动发现，不落盘） |
 | `api.options` | 本目标已合并默认值的选项 |
+
+`ctx.targetIds` 是这次运行勾选的目标 id 列表（`build` 靠它判断「这次要不要发出去」）。
+运行时 `ctx.runId` 就是本次运行 id，用来找 `.data/build/<runId>/manifest.json`。
 
 `run` 里可以用 `ctx` 在步骤之间传递中间产物（例：市场适配器把 YAML 放进
 `ctx.marketEntry` 给下一步用）。
@@ -91,6 +95,8 @@ export default {
      "outDir": "…", "files": ["…zip"], "zip": "…zip", "artifactCount": 1, "at": "…" }
    ```
 3. 发布目标只做 `readManifest(ctx.runId)` + `existingFiles(manifest.files)`，拿不到就按「只发源码」处理。
+   用户在界面里挑过的文件会写进 `manifest.selected`（`updateManifestSelection`），发布目标优先用它：
+   `existingFiles(manifest.selected || manifest.files)`；`selected` 是空数组就表示「只发源码」。
 
 这样新增平台（PyPI / Docker Hub / 内网制品库）只需要写「怎么传文件」，不用关心项目是 .NET 还是 Rust。
 辅助函数在 `src/lib/build.js`：`readManifest` / `writeManifest` / `existingFiles` / `collectArtifacts` / `runCommandStep` / `buildDirFor`。

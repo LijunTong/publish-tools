@@ -120,3 +120,13 @@ export async function collectArtifacts(recipe, ctx, { outDir, log } = {}) {
 
   return { files: existingFiles(files), zipPath, outDir };
 }
+
+/** 用户挑完产物后写回清单：`selected` 是这次真正要上传的几个文件 */
+export async function updateManifestSelection(runId, files) {
+  const manifest = await readManifest(runId);
+  if (!manifest) return null;
+  const next = { ...manifest, selected: Array.isArray(files) ? files : [] };
+  await writeManifest(runId, next);
+  return next;
+}
+

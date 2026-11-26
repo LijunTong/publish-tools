@@ -117,6 +117,10 @@ test('打包：按语言档案的打包方式出步骤，产物交给发布平�
     const fields = await build.fields(ctx);
     const recipe = fields.find((field) => field.key === 'recipe');
     assert.ok(recipe.options.some((option) => option.value === 'electron'), 'node 项目要有 electron 打包方式');
+    const ask = fields.find((field) => field.key === 'ask');
+    assert.ok(ask, '打包卡要有「先让我挑要上传的文件」开关');
+    assert.equal(ask.type, 'switch');
+    assert.equal(ask.default, true);
     const keys = (await build.steps(ctx, { recipe: 'electron' })).map((step) => step.key);
     assert.equal(keys[0], 'build/preflight');
     assert.ok(keys.includes('build/cmd-1'), '每条命令一步');

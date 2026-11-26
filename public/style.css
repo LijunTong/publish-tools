@@ -480,6 +480,7 @@ select.control option { background: #0f172a; color: var(--text); }
 .run-status.running { color: #93c5fd; border-color: rgba(147, 197, 253, 0.3); background: rgba(59, 130, 246, 0.12); }
 .run-status.done { color: #86efac; border-color: rgba(34, 197, 94, 0.32); background: rgba(34, 197, 94, 0.12); }
 .run-status.failed { color: #fca5a5; border-color: rgba(248, 113, 113, 0.32); background: rgba(248, 113, 113, 0.12); }
+.run-status.waiting { color: #7dd3fc; border-color: rgba(56, 189, 248, 0.32); background: rgba(56, 189, 248, 0.12); }
 .run-status.cancelled { color: #fcd34d; border-color: rgba(245, 158, 11, 0.3); background: rgba(245, 158, 11, 0.1); }
 .run-status .pulse { width: 6px; height: 6px; border-radius: 50%; background: currentColor; animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
@@ -1021,3 +1022,35 @@ textarea.control.code {
 }
 .rb-manual code { font-family: var(--mono); font-size: 11.5px; }
 .rb-btn { align-self: flex-start; }
+
+/* 挑产物：打包完停下来让用户勾要上传的文件 */
+.pick-card {
+  margin-top: 16px;
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  background: rgba(56, 189, 248, 0.06);
+  border-radius: 14px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pick-head .pick-title { font-size: 14.5px; font-weight: 650; color: var(--text); }
+.pick-head .pick-sub { font-size: 12px; color: var(--text-mute); margin-top: 3px; }
+.pick-tools { display: flex; align-items: center; gap: 8px; }
+.pick-count { font-size: 11.5px; color: var(--text-mute); margin-left: auto; }
+.pick-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow: auto; }
+.pick-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 12.5px;
+  color: var(--text);
+}
+.pick-item:hover { background: rgba(148, 163, 184, 0.08); }
+.pick-item input { accent-color: var(--accent); width: 14px; height: 14px; }
+.pick-name { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+.pick-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pick-hint { font-size: 11.5px; color: var(--text-mute); }

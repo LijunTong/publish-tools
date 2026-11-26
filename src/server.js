@@ -8,7 +8,7 @@ import { patchSettings } from './api/settings.js';
 import { browseDirs } from './api/browse.js';
 import { openProject, closeProject, readProjectScript, saveProjectScript, previewProjectScript } from './api/projects.js';
 import { inspectProject } from './api/inspect.js';
-import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents, planRollback, rollbackRun } from './api/run.js';
+import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents, planRollback, rollbackRun, setRunChoice } from './api/run.js';
 import { listHistory } from './api/history.js';
 import { listLanguagesPayload, saveLanguage, resetLanguage, toggleLanguage, testLanguage } from './api/languages.js';
 
@@ -129,6 +129,14 @@ async function handleApi(req, res, url) {
     }
     if (action === '/rollback' && method === 'GET') {
       return sendJson(res, 200, (await planRollback(runId)) || { items: [], undo: [] });
+    }
+    if (action === '/choice' && method === 'POST') {
+      // 请求体坏了不能当成「一个都不选」，否则会静悄悄按只发源码走
+      const body = await readJsonBody(req).catch(() => null);
+      if (!body || !Array.isArray(body.artifacts)) {
+        return sendJson(res, 400, { ok: false, error: '要上传的文件列表没传对（artifacts 要是数组）' });
+      }
+      return sendJson(res, 200, await setRunChoice(runId, body));
     }
     if (action === '/rollback' && method === 'POST') {
       const body = await readJsonBody(req).catch(() => ({}));

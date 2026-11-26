@@ -67,6 +67,13 @@ export default {
           : [{ value: '', label: '（没有可用的打包方式）' }],
         hint: '命令来自语言档案；这个项目自己的脚本排在最前面，用卡片右上角「编辑脚本」改',
       },
+      {
+        key: 'ask',
+        label: '打包完先让我挑要上传的文件',
+        type: 'switch',
+        default: true,
+        hint: '打包出来的文件不一定都要传；关掉就全传',
+      },
     ];
   },
 
@@ -192,6 +199,15 @@ export default {
         }
         for (const item of files) api.log(`产物：${path.relative(innerCtx.dir, item) || item}`);
         api.log(`清单：${file}`);
+
+        // 后面还有发布平台、用户也没关掉这个开关 → 停下来让他挑，选完再继续
+        const willPublish = (innerCtx.targetIds || []).some((id) => id !== 'build');
+        if (willPublish && api.options?.ask !== false) {
+          api.log('等你挑一下要上传的文件，选完点「继续发布」');
+          api.wait({ kind: 'artifacts', files, outDir: api.outDir });
+          api.progress(100, `等你挑产物（${files.length} 个）`);
+          return;
+        }
         api.progress(100, `${files.length} 个文件`);
       },
     });

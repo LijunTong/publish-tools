@@ -127,3 +127,51 @@ test('未知目标与空目标直接报错', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('打包完后暂停等用户挑产物：选完再继续，没在等时给明确报错', async () => {
+  const dir = await makeProject();
+  try {
+    const files = [path.join(dir, 'a.tgz'), path.join(dir, 'b.tgz')];
+    for (const file of files) await writeFile(file, 'x', 'utf8');
+    let picked = null;
+    fake.steps = () => [
+      {
+        key: 'fake/pause',
+        title: '先停一下',
+        run: async (ctx, api) => {
+          api.log('等你挑文件');
+          api.wait({ kind: 'artifacts', files });
+        },
+      },
+      {
+        key: 'fake/after',
+        title: '接着发',
+        run: async (ctx, api) => {
+          picked = ctx.wanted;
+          api.log('继续跑');
+        },
+      },
+    ];
+    const created = await runner.createRun({ dir, version: '0.0.1', bump: 'none', targets: ['fake'], options: {} });
+    const paused = await waitEnd(created.id);
+    assert.equal(paused.status, 'waiting');
+    assert.equal(paused.waiting.kind, 'artifacts');
+    assert.equal(paused.waiting.files.length, 2);
+    assert.deepEqual(paused.choices, {});
+
+    // 清单外的路径要被过滤掉
+    const res = await runner.setRunChoice(created.id, { artifacts: [files[0], 'C:\\nope\\x.tgz'] });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.artifacts, [files[0]]);
+    const after = await waitEnd(created.id);
+    assert.equal(after.status, 'done');
+    assert.deepEqual(after.choices.artifacts, [files[0]]);
+
+    // 已经跑完的运行没有在等选择：返回 ok:false，不抛异常
+    const late = await runner.setRunChoice(created.id, { artifacts: [] });
+    assert.equal(late.ok, false);
+    assert.match(late.error, /没有等你做选择/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

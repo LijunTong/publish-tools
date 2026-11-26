@@ -13,12 +13,13 @@ import { createGithub } from './github.js';
 import { getTarget, targets, withDefaults } from '../targets/index.js';
 import { pushRecent } from './settings.js';
 import { undoBuckets, versionRollbackSpec } from './rollback.js';
+import { updateManifestSelection } from './build.js';
 
 const MAX_LOG_LINES = 600;
 const MAX_HISTORY = 100;
 const runs = new Map();
 
-const BASE_CTX_KEYS = new Set(['dir', 'name', 'pkgName', 'pkg', 'version', 'info', 'projectFile', 'lang', 'git', 'iconFile', 'env', 'runId']);
+const BASE_CTX_KEYS = new Set(['dir', 'name', 'pkgName', 'pkg', 'version', 'info', 'projectFile', 'lang', 'git', 'iconFile', 'env', 'runId', 'targetIds']);
 
 /* ---------------------------------- 存档 ---------------------------------- */
 
@@ -45,6 +46,9 @@ function serialize(run) {
     // 每个平台做过的副作用（回滚要用），以及已经执行过的回滚结果
     undo: run.undo || {},
     rollbacks: run.rollbacks || {},
+    // 打包完等人挑产物：waiting 里有候选文件，choices 里存用户选了什么
+    waiting: run.waiting || null,
+    choices: run.choices || {},
   };
 }
 
@@ -84,6 +88,8 @@ async function loadRun(id) {
       ...data,
       undo: data.undo && typeof data.undo === 'object' ? data.undo : {},
       rollbacks: data.rollbacks && typeof data.rollbacks === 'object' ? data.rollbacks : {},
+      waiting: data.waiting && typeof data.waiting === 'object' ? data.waiting : null,
+      choices: data.choices && typeof data.choices === 'object' ? data.choices : {},
       emitter: new EventEmitter(),
       controller: new AbortController(),
       dirty: false,
@@ -170,6 +176,13 @@ function makeApi(run, step, ctx, options) {
         timeoutMs: opts.timeoutMs || 3600000,
         onLine: (text, stream) => pushLog(run, step, text, stream === 'stderr' ? 'warn' : 'out'),
       }),
+    // 停下来等人做决定（比如打包完让他挑要上传哪些文件）
+    wait: (payload) => {
+      run.waiting = { ...payload, at: new Date().toISOString() };
+      run.dirty = true;
+      scheduleSave(run);
+      emit(run, { type: 'waiting', waiting: run.waiting });
+    },
     // 记下这一步在外部世界做了什么，失败后要回滚就靠这些记录
     undo: (record) => {
       const bucket = step.targetId || 'version';
@@ -288,6 +301,7 @@ async function execute(run) {
   }
   Object.assign(ctx, run.ctxState || {});
   ctx.runId = run.id;
+  ctx.targetIds = run.targetIds;
   // 调用方没带版本号时用项目里读到的（否则「不改版本」的运行会显示成 v—）
   if (!run.version) run.version = String(ctx.version || ctx.info?.version || '');
 
@@ -366,6 +380,15 @@ async function execute(run) {
     scheduleSave(run);
 
     if (step.status === 'failed' || step.status === 'cancelled') break;
+    // 有人要挑产物（打包刚写完清单）：先停下，别把没选过的文件直接传上去
+    if (run.waiting) break;
+  }
+
+  if (run.waiting) {
+    run.status = 'waiting';
+    run.endedAt = new Date().toISOString();
+    finalize(run);
+    return;
   }
 
   if (run.controller.signal.aborted) {
@@ -617,6 +640,8 @@ function finalize(run) {
   emit(run, { type: 'snapshot', run: publicView(run) });
   emit(run, { type: 'done', status: run.status, error: run.error || '', links: run.links });
 
+  if (run.status === 'waiting') return;
+
   const targetsDone = [...new Set(run.steps.filter((s) => s.status === 'done').map((s) => s.targetId).filter(Boolean))];
   appendHistory({
     id: run.id,
@@ -672,6 +697,8 @@ export async function createRun(body = {}) {
     percent: 0,
     undo: {},
     rollbacks: {},
+    waiting: null,
+    choices: {},
     emitter: new EventEmitter(),
     controller: new AbortController(),
     dirty: true,
@@ -707,6 +734,30 @@ export async function cancelRun(id) {
   run.controller.abort();
   emit(run, { type: 'cancelled' });
   return { ok: true, status: run.status };
+}
+
+/** 打包完等人挑产物：记下选中的文件（空数组 = 只发源码），然后接着跑剩下的步骤 */
+export async function setRunChoice(id, body = {}) {
+  const run = await openRunIfPresent(id);
+  if (!run) return { ok: false, error: '找不到这次发布' };
+  if (run.live) return { ok: false, error: '这次发布还在跑' };
+  if (!run.waiting || run.waiting.kind !== 'artifacts') return { ok: false, error: '这次发布没有等你做选择' };
+
+  const candidates = Array.isArray(run.waiting.files) ? run.waiting.files : [];
+  const wanted = Array.isArray(body.artifacts) ? body.artifacts.map((file) => String(file)) : [];
+  // 只认清单里的文件，别让人塞进别的路径
+  const picked = candidates.filter((file) => wanted.some((item) => item.toLowerCase() === String(file).toLowerCase()));
+
+  run.choices = { ...(run.choices || {}), artifacts: picked };
+  run.waiting = null;
+  // 清单里也记一份，发布步骤只认清单
+  await updateManifestSelection(run.id, picked).catch(() => null);
+  run.dirty = true;
+  await saveRunNow(run);
+  emit(run, { type: 'choice', artifacts: picked });
+
+  const res = await resumeRun(id);
+  return { ok: res.ok !== false, error: res.error || '', artifacts: picked };
 }
 
 export async function resumeRun(id) {

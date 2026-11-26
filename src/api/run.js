@@ -7,6 +7,7 @@ import {
   attachEvents,
   planRollback,
   rollbackRun,
+  setRunChoice,
 } from '../lib/runner.js';
 
 /** 开始一次发布：{dir, bump, targets:[id], options:{id:{...}}} */
@@ -21,4 +22,4 @@ export async function startRun(body = {}) {
   return { runId: run.id, run };
 }
 
-export { getRunSnapshot, openRunIfPresent, cancelRun, resumeRun, attachEvents, planRollback, rollbackRun };
+export { getRunSnapshot, openRunIfPresent, cancelRun, resumeRun, attachEvents, planRollback, rollbackRun, setRunChoice };
