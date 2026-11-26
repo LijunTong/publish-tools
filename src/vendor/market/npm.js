@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process'
 export const REGISTRY = 'https://registry.npmjs.org'
 
 const WINDOWS = process.platform === 'win32'
+const WINDOWS_NPM = WINDOWS ? 'npm.cmd' : 'npm'
 
 /**
  * @param {readonly string[]} args
@@ -15,9 +16,13 @@ const WINDOWS = process.platform === 'win32'
  */
 function runNpm(args, options) {
   return new Promise((resolve, reject) => {
+    // [publish-tools] Windows 下把参数拼进命令行自己带引号，避免 execFile + shell 的
+    // DEP0190 警告（Node 22+ 会提示「args 未经转义」）。
+    const quote = (value) => (/[\s"&|<>^]/.test(String(value)) ? `"${String(value)}"` : String(value))
+    const command = WINDOWS ? [WINDOWS_NPM, ...args.map(quote)].join(' ') : WINDOWS_NPM
     const child = execFile(
-      WINDOWS ? 'npm.cmd' : 'npm',
-      args,
+      command,
+      WINDOWS ? [] : args,
       {
         cwd: options.cwd,
         env: { ...process.env, ...options.env },

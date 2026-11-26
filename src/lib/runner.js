@@ -139,7 +139,8 @@ function makeApi(run, step, ctx, options) {
     },
     link: (url, label) => {
       if (!url) return;
-      const link = { url: String(url), label: String(label || url) };
+      // 带上当前步骤属于哪个平台，运行视图里就能把「查看 Release」挂到对应那一组下面
+      const link = { url: String(url), label: String(label || url), targetId: step.targetId };
       run.links.push(link);
       emit(run, { type: 'link', link });
     },
@@ -252,6 +253,8 @@ async function execute(run) {
   }
   Object.assign(ctx, run.ctxState || {});
   ctx.runId = run.id;
+  // 调用方没带版本号时用项目里读到的（否则「不改版本」的运行会显示成 v—）
+  if (!run.version) run.version = String(ctx.version || ctx.info?.version || '');
 
   let plan;
   try {
@@ -361,11 +364,39 @@ async function buildPlan(ctx, run) {
     if (!target) throw new Error(`未知的发布目标：${id}`);
     const detect = target.detect(ctx) || {};
     if (detect.ok !== true) {
-      throw new Error(`${target.title} 不可用：${detect.reason || '不满足条件'}`);
+      // 一个平台不可用不该拖住别的平台：给它一个「不可用」的步骤，时间线上看得见原因
+      const reason = detect.reason || '不满足条件';
+      plan.push({
+        key: `${id}/unavailable`,
+        title: '检查是否可用',
+        targetId: id,
+        targetTitle: target.title,
+        run: async () => {
+          throw new Error(reason);
+        },
+      });
+      continue;
     }
-    const fields = await target.fields(ctx);
-    const options = withDefaults(fields, run.targetOptions?.[id]);
-    const steps = await target.steps(ctx, options);
+    let fields;
+    let options;
+    let steps;
+    try {
+      fields = await target.fields(ctx);
+      options = withDefaults(fields, run.targetOptions?.[id]);
+      steps = await target.steps(ctx, options);
+    } catch (err) {
+      const reason = err?.message || String(err);
+      plan.push({
+        key: `${id}/unavailable`,
+        title: '检查是否可用',
+        targetId: id,
+        targetTitle: target.title,
+        run: async () => {
+          throw new Error(`建不出发布计划：${reason}`);
+        },
+      });
+      continue;
+    }
     for (const step of steps) {
       if (plan.some((item) => item.key === step.key)) {
         throw new Error(`步骤 key 重复：${step.key}（${target.title}）`);

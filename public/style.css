@@ -515,7 +515,6 @@ select.control option { background: #0f172a; color: var(--text); }
 .step.busy .step-card { border-color: rgba(56, 189, 248, 0.3); }
 .step-head { display: flex; align-items: center; gap: 10px; padding: 9px 12px; }
 .step-title { font-size: 13px; font-weight: 540; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-group { color: var(--text-mute); font-size: 11px; }
 .step-time { color: var(--text-mute); font-size: 11px; font-family: var(--mono); flex: none; }
 .step-note { color: var(--text-mute); font-size: 11.5px; padding: 0 12px 9px; }
 .step-error { margin: 0 12px 10px; padding: 8px 10px; border-radius: var(--radius-xs); border: 1px solid rgba(248, 113, 113, 0.28); background: rgba(248, 113, 113, 0.08); color: #fecaca; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
@@ -929,3 +928,34 @@ textarea.control.code {
 .preview-empty { margin: 0; color: #64748b; font-size: 11.5px; }
 .preview-out { color: #7f8ea6; font-size: 11px; border-top: 1px dashed #1c2a3f; padding-top: 8px; }
 .preview-out code { color: #9db4d4; }
+
+/* 运行视图：步骤按平台分组，每组一个小卡片，状态各自独立 */
+.run-groups { display: flex; flex-direction: column; gap: 12px; }
+.run-group {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(19, 29, 46, 0.35);
+  padding: 10px 12px 12px;
+}
+.run-group.running { border-color: rgba(56, 189, 248, 0.34); }
+.run-group.done { border-color: rgba(34, 197, 94, 0.22); }
+.run-group.failed { border-color: rgba(248, 113, 113, 0.42); background: rgba(248, 113, 113, 0.04); }
+.run-group.cancelled { border-color: rgba(245, 158, 11, 0.3); }
+.run-group-head { display: flex; align-items: center; gap: 8px; padding: 0 2px 8px; }
+.run-group-dot {
+  width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--text-mute);
+}
+.run-group.running .run-group-dot { background: var(--blue); box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16); }
+.run-group.done .run-group-dot { background: var(--accent); }
+.run-group.failed .run-group-dot { background: var(--red); box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.16); }
+.run-group.cancelled .run-group-dot { background: var(--amber); }
+.run-group-title { font-size: 13px; font-weight: 600; }
+.run-group-count { font-size: 11px; color: var(--text-mute); font-family: var(--mono); }
+.run-group-state { margin-left: auto; font-size: 11.5px; color: var(--text-mute); }
+.run-group.running .run-group-state { color: var(--blue); }
+.run-group.done .run-group-state { color: var(--accent); }
+.run-group.failed .run-group-state { color: var(--red); }
+.run-group.cancelled .run-group-state { color: var(--amber); }
+.run-group .timeline { margin-top: 2px; }
+.run-group-links { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 2px 0 26px; }

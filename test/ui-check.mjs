@@ -224,6 +224,29 @@ await sleep(300);
 const closed = await evaluate(ws, `document.querySelector('#modal').hidden`);
 check('弹窗能关', closed === true);
 
+// 7) 运行视图：步骤按平台分组，每组有标题和状态
+const history = await (await fetch(`${BASE}/api/history`)).json();
+const runId = history?.items?.[0]?.id || '';
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/#run/` + runId)}; true`);
+await sleep(4500);
+const grouped = await evaluate(
+  ws,
+  `(() => {
+    const groups = [...document.querySelectorAll('.run-group')];
+    return {
+      count: groups.length,
+      titles: groups.map((el) => el.querySelector('.run-group-title')?.innerText?.trim() || ''),
+      states: groups.map((el) => el.querySelector('.run-group-state')?.innerText?.trim() || ''),
+      stepsInside: groups.map((el) => el.querySelectorAll('.step').length),
+    };
+  })()`,
+);
+check(
+  '运行视图按平台分组',
+  runId !== '' && grouped?.count >= 1 && grouped.titles.every(Boolean) && grouped.stepsInside.every((n) => n > 0),
+  `${runId || '没有历史运行'}｜${grouped?.count} 组：${(grouped?.titles || []).join(' / ') || '无'}（${(grouped?.states || []).join(' / ') || '无'}）`,
+);
+
 const failed = results.filter((item) => !item.ok);
 console.log(`\n${results.length - failed.length}/${results.length} 通过`);
 ws.close();

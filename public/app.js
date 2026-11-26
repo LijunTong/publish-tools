@@ -576,44 +576,95 @@ function renderRun(panel) {
       ? '<button class="btn btn-danger btn-sm" data-act="cancel">取消</button>'
       : '';
 
-  const steps = (run.steps || [])
-    .map((step) => {
-      const cls =
-        step.status === 'done'
-          ? 'done'
-          : step.status === 'failed'
-            ? 'failed'
-            : step.status === 'cancelled'
-              ? 'cancelled'
-              : step.status === 'skipped'
-                ? 'skipped'
-                : step.status === 'running'
-                  ? 'running busy'
-                  : '';
-      const logs = (step.logs || [])
-        .slice(-400)
+  const stepHtml = (step) => {
+    const cls =
+      step.status === 'done'
+        ? 'done'
+        : step.status === 'failed'
+          ? 'failed'
+          : step.status === 'cancelled'
+            ? 'cancelled'
+            : step.status === 'skipped'
+              ? 'skipped'
+              : step.status === 'running'
+                ? 'running busy'
+                : '';
+    const logs = (step.logs || [])
+      .slice(-400)
+      .map(
+        (line) =>
+          `<div class="log-line${line.level === 'warn' ? ' warn' : line.level === 'error' ? ' error' : ''}">${esc(
+            line.text,
+          )}</div>`,
+      )
+      .join('');
+    const open = state.openLogs.has(step.key) || step.status === 'failed';
+    return `<div class="step ${cls}" data-step-key="${esc(step.key)}">
+      <span class="step-dot">${STEP_GLYPH[step.status] || '·'}</span>
+      <div class="step-card">
+        <div class="step-head">
+          <span class="step-title">${esc(step.title)}</span>
+          <span class="step-time">${esc(elapsed(step))}</span>
+        </div>
+        ${step.progress?.text ? `<div class="step-progress"><span style="flex:none">${esc(step.progress.text)}</span><span class="bar"><i style="width:${Number(step.progress.percent) || 0}%"></i></span><span>${Number(step.progress.percent) || 0}%</span></div>` : ''}
+        ${step.note ? `<div class="step-note">${esc(step.note)}</div>` : ''}
+        ${step.error ? `<div class="step-error">${esc(step.error)}</div>` : ''}
+        ${logs ? `<details class="logs" ${open ? 'open' : ''}><summary>日志 ${step.logs.length} 行</summary><pre data-log="${esc(step.key)}">${logs}</pre></details>` : ''}
+      </div>
+    </div>`;
+  };
+
+  // 按平台把步骤分成几组：打包一组，每个发布平台各一组，谁跑成什么样一眼就能分开看
+  const targets = [...(state.boot?.targets || []), ...(state.inspect?.targets || [])];
+  const titleOf = (id) => {
+    const hit = targets.find((item) => item.id === id)?.title;
+    if (hit) return hit;
+    return id === 'build' ? '打包' : id;
+  };
+  const order = ['build', ...targets.map((item) => item.id).filter((id) => id !== 'build')];
+  const groups = new Map();
+  for (const step of run.steps || []) {
+    const id = step.targetId || 'build';
+    if (!groups.has(id)) {
+      groups.set(id, { id, title: step.targetTitle || titleOf(id) || id, steps: [] });
+    }
+    groups.get(id).steps.push(step);
+  }
+  const ordered = [...groups.values()].sort((a, b) => {
+    const ia = order.indexOf(a.id);
+    const ib = order.indexOf(b.id);
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+  const stateOf = (list) => {
+    const all = list.map((item) => item.status);
+    const doneCount = all.filter((item) => item === 'done').length;
+    if (all.includes('failed')) return { cls: 'failed', text: '失败' };
+    if (all.includes('running')) return { cls: 'running', text: '进行中' };
+    if (all.includes('cancelled')) return { cls: 'cancelled', text: '已取消' };
+    if (all.every((item) => item === 'done' || item === 'skipped')) return { cls: 'done', text: '完成' };
+    return { cls: 'pending', text: doneCount ? `已跑 ${doneCount}/${all.length} 步` : '等待' };
+  };
+  const groupsHtml = ordered
+    .map((group) => {
+      const st = stateOf(group.steps);
+      const stepsHtml = group.steps.map(stepHtml).join('');
+      const groupLinks = (run.links || [])
+        .filter((link) => link.targetId === group.id)
         .map(
-          (line) =>
-            `<div class="log-line${line.level === 'warn' ? ' warn' : line.level === 'error' ? ' error' : ''}">${esc(
-              line.text,
-            )}</div>`,
+          (link) =>
+            `<a class="link-pill" href="${esc(link.url)}" target="_blank" rel="noreferrer">${esc(link.label)}${ICONS.external}</a>`,
         )
         .join('');
-      const open = state.openLogs.has(step.key) || step.status === 'failed';
-      return `<div class="step ${cls}" data-step-key="${esc(step.key)}">
-        <span class="step-dot">${STEP_GLYPH[step.status] || '·'}</span>
-        <div class="step-card">
-          <div class="step-head">
-            <span class="step-title">${esc(step.title)}</span>
-            ${step.targetTitle ? `<span class="step-group">${esc(step.targetTitle)}</span>` : ''}
-            <span class="step-time">${esc(elapsed(step))}</span>
-          </div>
-          ${step.progress?.text ? `<div class="step-progress"><span style="flex:none">${esc(step.progress.text)}</span><span class="bar"><i style="width:${Number(step.progress.percent) || 0}%"></i></span><span>${Number(step.progress.percent) || 0}%</span></div>` : ''}
-          ${step.note ? `<div class="step-note">${esc(step.note)}</div>` : ''}
-          ${step.error ? `<div class="step-error">${esc(step.error)}</div>` : ''}
-          ${logs ? `<details class="logs" ${open ? 'open' : ''}><summary>日志 ${step.logs.length} 行</summary><pre data-log="${esc(step.key)}">${logs}</pre></details>` : ''}
-        </div>
-      </div>`;
+      return `<section class="run-group ${st.cls}" data-group="${esc(group.id)}">
+        <header class="run-group-head">
+          <span class="run-group-dot"></span>
+          <span class="run-group-title">${esc(group.title)}</span>
+          <span class="run-group-count">${group.steps.length} 步</span>
+          <span class="run-group-state">${esc(st.text)}</span>
+        </header>
+        <div class="timeline">${stepsHtml}</div>
+        ${groupLinks ? `<div class="run-group-links">${groupLinks}</div>` : ''}
+      </section>`;
     })
     .join('');
 
@@ -628,7 +679,7 @@ function renderRun(panel) {
   let result = '';
   if (run.status === 'done') {
     result = `<div class="result-card done">
-      <div class="result-title">${ICONS.check} 发布完成</div>
+      <div class="result-title">${ICONS.check} ${onlyBuild ? '打包完成' : '发布完成'}</div>
       <div class="result-sub">${esc(run.name)} ${verTag(run.version)} ${onlyBuild ? '打包完成，产物留在平台目录里。' : '已经发到你勾选的平台。'}</div>
       ${links ? `<div class="link-row">${links}</div>` : ''}
     </div>`;
@@ -663,7 +714,7 @@ function renderRun(panel) {
     </div>
     <div class="progress-line"><i style="width:${Number(run.percent) || 0}%"></i></div>
     <div class="section-label">步骤</div>
-    <div class="timeline">${steps}</div>
+    <div class="run-groups">${groupsHtml}</div>
     ${result}
   </div>`;
 }
