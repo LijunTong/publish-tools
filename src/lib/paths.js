@@ -14,6 +14,8 @@ export const DATA_DIR = process.env.PUBLISH_TOOLS_DATA || path.join(ROOT_DIR, '.
 export const RUNS_DIR = path.join(DATA_DIR, 'runs');
 export const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 export const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
+/** 平台自己的日志（排错先看这里） */
+export const LOGS_DIR = path.join(DATA_DIR, 'logs');
 
 /** 首次运行时预填的工作区根 */
 export const DEFAULT_ROOT = 'E:\\AIAgentWorkspace\\Project';

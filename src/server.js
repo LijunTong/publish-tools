@@ -11,6 +11,7 @@ import { inspectProject } from './api/inspect.js';
 import { startRun, getRunSnapshot, cancelRun, resumeRun, attachEvents, planRollback, rollbackRun, setRunChoice } from './api/run.js';
 import { listHistory } from './api/history.js';
 import { listLanguagesPayload, saveLanguage, resetLanguage, toggleLanguage, testLanguage } from './api/languages.js';
+import { logInfo, logWarn, logError, tailLog } from './lib/log.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -33,6 +34,14 @@ export function createApp() {
       sendText(res, 400, 'bad request');
       return;
     }
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const cost = Date.now() - startedAt;
+      const line = `${req.method} ${url.pathname}${url.search ? '?' + url.searchParams.toString().slice(0, 200) : ''} → ${res.statusCode} ${cost}ms`;
+      if (res.statusCode >= 500) logError('server', line);
+      else if (res.statusCode >= 400) logWarn('server', line);
+      else logInfo('server', line);
+    });
     try {
       if (url.pathname.startsWith('/api/')) {
         await handleApi(req, res, url);
@@ -41,6 +50,7 @@ export function createApp() {
       await serveStatic(req, res, url);
     } catch (err) {
       const message = err?.message || String(err);
+      logError('server', `请求处理失败：${req.method} ${url.pathname}：${message}`, { stack: String(err?.stack || '').split('\n').slice(0, 6) });
       if (res.headersSent) {
         try {
           res.end();
@@ -58,6 +68,15 @@ async function handleApi(req, res, url) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname;
 
+  if (pathname === '/api/logs' && method === 'GET') {
+    const lines = Number(url.searchParams.get('lines') || 200);
+    const level = String(url.searchParams.get('level') || '').toLowerCase();
+    const payload = await tailLog({ lines, level });
+    if (String(url.searchParams.get('format') || '') === 'text') {
+      return sendText(res, 200, payload.lines.join('\n') + '\n');
+    }
+    return sendJson(res, 200, payload);
+  }
   // 轻量探活：启动脚本用它判断「是不是已经有一份在跑」，不走凭据检测，毫秒级返回
   if (pathname === '/api/ping' && method === 'GET') {
     return sendJson(res, 200, { app: 'publish-tools', pid: process.pid, at: new Date().toISOString() });

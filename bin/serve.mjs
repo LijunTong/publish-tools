@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createApp } from '../src/server.js';
 import { DATA_DIR } from '../src/lib/paths.js';
+import { logInfo, logError, flushLogs, logFileFor } from '../src/lib/log.js';
 
 const HOST = '127.0.0.1';
 const MAX_TRIES = 20;
@@ -160,6 +161,7 @@ server.on('error', (err) => {
 const url = `http://${HOST}:${port}`;
 if (port !== BASE_PORT) {
   console.log(`${C.dim}端口 ${BASE_PORT} 被占用，已顺延到 ${port}${C.reset}`);
+  logInfo('server', `端口 ${BASE_PORT} 被占用，顺延到 ${port}`);
 }
 
 console.log('');
@@ -169,7 +171,9 @@ console.log(`  ${C.cyan}${url}${C.reset}`);
 console.log('');
 console.log(`  ${C.dim}按 Ctrl+C 停止，或双击 stop.cmd；数据在 ${DATA_DIR}${C.reset}`);
 console.log(`  ${C.dim}Node ${process.versions.node}${C.reset}`);
+console.log(`  ${C.dim}日志 ${logFileFor()}${C.reset}`);
 console.log('');
+logInfo('server', `启动成功 ${url}`, { node: process.versions.node, dataDir: DATA_DIR, pid: process.pid });
 
 if (!NO_OPEN) openBrowser(url);
 
@@ -178,8 +182,10 @@ function shutdown(signal) {
   if (closing) return;
   closing = true;
   console.log(`\n${C.dim}收到 ${signal}，正在关闭…${C.reset}`);
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 1500).unref();
+  logInfo('server', `收到 ${signal}，关闭中`);
+  const bye = () => flushLogs().then(() => process.exit(0));
+  server.close(() => bye());
+  setTimeout(() => bye(), 1500).unref?.();
 }
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));

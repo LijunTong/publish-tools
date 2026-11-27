@@ -122,10 +122,29 @@
 
 ## 数据放在哪
 
-- 平台自己的数据全在 `.data/`（`settings.json`、`history.json`、`runs/<id>.json`），**不会写进你的项目**，所以不会弄脏工作区、也不会挡住 Release 要求的工作区干净检查。
+- 平台自己的数据全在 `.data/`（`settings.json`、`history.json`、`runs/<id>.json`、`logs/`），**不会写进你的项目**，所以不会弄脏工作区、也不会挡住 Release 要求的工作区干净检查。
 - 升级版本号时按语言档案改对应的版本文件（`package.json` / `.csproj` / `pom.xml` / `Cargo.toml` …），再 `git commit` 一次（这是发布本身的一部分）。
 - 打包产物落在 `.data/build/<运行 id>/`，不会写进项目目录；写清单前会按当前版本号把以前打出来的旧文件筛掉，所以清单里只会出现这一次的产物。
 - 打包与发布之间只靠一份清单交接：`.data/build/<运行 id>/manifest.json`（产物路径、打包方式、版本）。平台适配器不跑任何打包命令，所以换语言、换打包方式都不用改发布代码。
+
+## 出问题了先看日志
+
+平台自己发生的事都会写进 `.data/logs/app-<日期>.log`（按天分文件，单文件超过 8MB 滚一份，保留最近 7 天）：
+
+```bash
+# 最近 200 行，可以直接看
+curl -s "http://127.0.0.1:5180/api/logs?lines=200&format=text"
+
+# 只看 warn / error
+curl -s "http://127.0.0.1:5180/api/logs?lines=200&level=warn&format=text"
+
+# 服务没起来时直接看文件
+tail -n 200 .data/logs/app-$(date +%F).log
+```
+
+里面记的是：启动/关闭、端口顺延、每个请求和状态码、每次运行（run id、项目、版本、目标）、每个步骤的开始/完成/跳过/失败（带耗时和错误原文）、续跑、取消、挑产物、回滚、异常堆栈。**排错顺序：先 `grep ERROR` 找到 run id，再看这次运行的步骤，最后才回去看对应平台的代码**——这条也写进了仓库的 `AGENTS.md`。
+
+每一步的完整命令输出不在这里（太长），而在 `.data/runs/<运行 id>.json` 的 `steps[].logs`，界面上点「日志 N 行」看到的就是同一份。
 
 ## 测试
 
@@ -147,6 +166,7 @@ node test/ui-check.mjs
 
 | 现象 | 原因与处理 |
 | --- | --- |
+| 任何说不清的问题 | 先看 `.data/logs/app-<日期>.log`（或 `GET /api/logs?level=warn`），里面写着哪个 run、哪一步、什么错误 |
 | 顶部显示「npm 未登录」 | 终端执行 `npm login`，再点胶囊里的「重新检测」 |
 | Release 上传 403 | token 缺 `repo` 权限：`gh auth refresh -s repo,workflow` |
 | 只想发源码、不打包 | 在「打包」卡上把它关掉即可：Release 会自动附带 zip / tar.gz |

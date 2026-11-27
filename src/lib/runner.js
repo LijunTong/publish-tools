@@ -14,6 +14,7 @@ import { getTarget, needsOf, orderTargets, targets, withDefaults } from '../targ
 import { pushRecent, readSettings } from './settings.js';
 import { undoBuckets, versionRollbackSpec } from './rollback.js';
 import { updateManifestSelection } from './build.js';
+import { logInfo, logWarn, logError } from './log.js';
 
 const MAX_LOG_LINES = 600;
 const MAX_HISTORY = 100;
@@ -379,6 +380,7 @@ async function execute(run) {
     run.dirty = true;
     emit(run, { type: 'step', step });
 
+    logInfo('runner', `开始步骤 ${step.key}`, { run: run.id, target: step.targetId });
     const api = makeApi(run, step, ctx, step.options || {});
     try {
       const result = planStep ? await planStep.run(ctx, api) : null;
@@ -399,9 +401,12 @@ async function execute(run) {
         step.status = 'failed';
         step.error = err?.message || String(err);
         pushLog(run, step, step.error, 'error');
+        logError('runner', `步骤失败 ${step.key}：${step.error}`, { run: run.id, target: step.targetId });
       }
     }
     step.endedAt = Date.now();
+    if (step.status === 'skipped') logWarn('runner', `步骤跳过 ${step.key}：${step.note || ''}`, { run: run.id });
+    else if (step.status === 'done') logInfo('runner', `步骤完成 ${step.key}（${Date.now() - step.startedAt}ms）`, { run: run.id });
     gate.record(step);
     run.ctxState = snapshotCtxState(ctx);
     run.dirty = true;
@@ -660,6 +665,7 @@ export async function rollbackRun(runId, ids = []) {
   if (!run) return null;
   const order = rollbackOrder(run, ids);
   if (!order.length) throw new Error('这次运行没有记录到可以回滚的改动');
+  logWarn('runner', `回滚 ${run.name}：${order.map((item) => item.id).join(',')}`, { run: run.id });
   let ctx;
   try {
     ctx = await buildContext(run.dir);
@@ -749,6 +755,9 @@ async function finalize(run) {
   // 先落盘再广播：看到 done 的时候档案（和清单）必须已经在磁盘上，
   // 否则关页面/测试读文件会撞上「刚显示完成、文件还没写完」。
   await saveRunNow(run).catch(() => {});
+  const summary = { run: run.id, target: run.name, status: run.status, error: run.error || '' };
+  if (run.status === 'failed') logError('runner', `运行结束：${run.status} ${run.name}`, summary);
+  else logInfo('runner', `运行结束：${run.status} ${run.name}`, summary);
   emit(run, { type: 'snapshot', run: publicView(run) });
   emit(run, { type: 'done', status: run.status, error: run.error || '', links: run.links });
 
@@ -818,6 +827,9 @@ export async function createRun(body = {}) {
   };
 
   clearCredentialCache();
+  logInfo('runner', `新建运行 ${run.id}：${path.basename(dir)} v${run.version || '?'} 目标 ${selected.join(',')}`, {
+    bump: run.bump,
+  });
   runs.set(run.id, run);
   scheduleSave(run);
   execute(run).catch(async (err) => {
@@ -844,6 +856,7 @@ export async function cancelRun(id) {
   if (!run) return { ok: false, error: '找不到这次发布' };
   if (!run.live) return { ok: false, error: '这次发布已经结束了' };
   run.controller.abort();
+  logWarn('runner', `用户取消了运行 ${run.id}`);
   emit(run, { type: 'cancelled' });
   return { ok: true, status: run.status };
 }
@@ -854,6 +867,7 @@ export async function setRunChoice(id, body = {}) {
   if (!run) return { ok: false, error: '找不到这次发布' };
   if (run.live) return { ok: false, error: '这次发布还在跑' };
   if (!run.waiting || run.waiting.kind !== 'artifacts') return { ok: false, error: '这次发布没有等你做选择' };
+  logInfo('runner', `挑产物提交 ${run.id}`, { picked: Array.isArray(body.artifacts) ? body.artifacts.length : null });
 
   const candidates = Array.isArray(run.waiting.files) ? run.waiting.files : [];
   const wanted = Array.isArray(body.artifacts) ? body.artifacts.map((file) => String(file)) : [];
@@ -877,6 +891,7 @@ export async function resumeRun(id) {
   if (!run) return { ok: false, error: '找不到这次发布' };
   if (run.live) return { ok: false, error: '这次发布还在跑' };
   if (run.status === 'done') return { ok: false, error: '这次发布已经完成了' };
+  logInfo('runner', `从断点继续 ${run.id}（上次状态 ${run.status}）`);
   run.controller = new AbortController();
   run.error = '';
   run.steps = run.steps.map((step) =>
