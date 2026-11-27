@@ -227,8 +227,48 @@ const closed = await evaluate(ws, `document.querySelector('#modal').hidden`);
 check('弹窗能关', closed === true);
 
 // 7) 运行视图：步骤按平台分组，每组有标题和状态
-const history = await (await fetch(`${BASE}/api/history`)).json();
-const runId = history?.items?.[0]?.id || '';
+// 用一条固定造的运行档案，不依赖 /api/history 的顺序（否则历史里别的运行排第一会误报）
+const GRP_ID = 'uicheckgroup';
+const grpFile = path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${GRP_ID}.json`);
+await mkdir(path.dirname(grpFile), { recursive: true });
+const at = new Date().toISOString();
+const fakeStep = (key, title, targetId, targetTitle) => ({
+  key,
+  title,
+  targetId,
+  targetTitle,
+  status: 'done',
+  startedAt: at,
+  endedAt: at,
+  logs: [],
+  error: null,
+  progress: { percent: 100, text: '' },
+  note: null,
+});
+await writeFile(
+  grpFile,
+  JSON.stringify({
+    id: GRP_ID,
+    dir: 'E:\\AIAgentWorkspace\\Project\\Something',
+    name: 'Something',
+    version: '1.0.4',
+    bump: 'none',
+    targetIds: ['build', 'github-release'],
+    status: 'done',
+    startedAt: at,
+    endedAt: at,
+    links: [],
+    undo: {},
+    rollbacks: {},
+    steps: [
+      fakeStep('build/preflight', '准备好目录', 'build', '打包'),
+      fakeStep('build/collect', '收产物', 'build', '打包'),
+      fakeStep('github-release/release', '建 Release', 'github-release', '发布 GitHub Release'),
+    ],
+  }),
+  'utf8',
+);
+const runId = GRP_ID;
 await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/#run/` + runId)}; true`);
 await sleep(4500);
 const grouped = await evaluate(
@@ -245,9 +285,13 @@ const grouped = await evaluate(
 );
 check(
   '运行视图按平台分组',
-  runId !== '' && grouped?.count >= 1 && grouped.titles.every(Boolean) && grouped.stepsInside.every((n) => n > 0),
-  `${runId || '没有历史运行'}｜${grouped?.count} 组：${(grouped?.titles || []).join(' / ') || '无'}（${(grouped?.states || []).join(' / ') || '无'}）`,
+  grouped?.count === 2 &&
+    grouped.titles.includes('打包') &&
+    grouped.titles.some((t) => t.includes('GitHub Release')) &&
+    grouped.stepsInside.every((n) => n > 0),
+  `${grouped?.count} 组：${(grouped?.titles || []).join(' / ') || '无'}（${(grouped?.states || []).join(' / ') || '无'}）`,
 );
+await rm(grpFile, { force: true });
 
 // 8) 回滚：失败运行里，有副作用的组各自显示回滚区块，npm 只给手动命令
 const RB_ID = 'uicheckrollback';
