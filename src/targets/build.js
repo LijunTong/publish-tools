@@ -203,7 +203,7 @@ export default {
         // 后面还有发布平台、用户也没关掉这个开关 → 停下来让他挑，选完再继续
         const willPublish = (innerCtx.targetIds || []).some((id) => id !== 'build');
         if (willPublish && api.options?.ask !== false) {
-          api.log('等你挑一下要上传的文件，选完点「继续发布」');
+          api.log('等你选完打包产物，再点「继续发布」');
           api.wait({ kind: 'artifacts', files, outDir: api.outDir });
           api.progress(100, `等你挑产物（${files.length} 个）`);
           return;

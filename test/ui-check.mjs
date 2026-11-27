@@ -57,6 +57,20 @@ await new Promise((resolve, reject) => {
 });
 
 const dir = 'E:\\AIAgentWorkspace\\Project\\work-station';
+
+// 「改字段后重算」需要至少两种打包方式：这里给测试项目临时加一条脚本，测完删掉，
+// 免得断言依赖某台机器上刚好配过的项目脚本。
+const seedScript = (script) =>
+  fetch(`${BASE}/api/projects/script`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ dir, script }),
+  }).then((res) => res.json());
+await seedScript({
+  commands: ['dotnet publish "{project}" -c Release -o "{out}"'],
+  artifacts: ['{out}/**/*'],
+});
+
 await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(dir)}`)}; true`);
 await sleep(3500);
 
@@ -499,7 +513,7 @@ const pick = await evaluate(
 );
 check(
   '挑产物卡片：默认全选、能全选/全不选、有继续按钮',
-  pick?.hasCard && pick.inBuildGroup === true && pick.title.includes('挑一下') && pick.boxes === 2 && pick.checked === 2 && /2 \/ 2/.test(pick.count) && pick.hasConfirm && pick.hasAll && pick.hasNone,
+  pick?.hasCard && pick.inBuildGroup === true && pick.title.includes('选择打包产物') && pick.boxes === 2 && pick.checked === 2 && /2 \/ 2/.test(pick.count) && pick.hasConfirm && pick.hasAll && pick.hasNone,
   `${pick?.title}｜${pick?.boxes} 个勾选框，默认选 ${pick?.checked}｜${pick?.count}｜继续 ${pick?.hasConfirm}｜在打包组里 ${pick?.inBuildGroup}`,
 );
 
@@ -522,6 +536,7 @@ await sleep(2500);
 const afterPick = await fetch(`${BASE}/api/run/${pickRunId}`).then((res) => res.json());
 check('点「继续发布」后运行不再停在等待', afterPick.status !== 'waiting' && Array.isArray(afterPick.choices?.artifacts) && afterPick.choices.artifacts.length === 2, `状态 ${afterPick.status}，选了 ${afterPick.choices?.artifacts?.length} 个`);
 
+await seedScript(null).catch(() => null);
 await post('/api/projects/close', { dir: pickDir });
 await rm(path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${pickRunId}.json`), { force: true });
 await rm(path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'build', pickRunId), { recursive: true, force: true });

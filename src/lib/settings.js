@@ -121,31 +121,83 @@ export function clampDepth(value) {
   return Math.min(3, Math.max(0, Math.round(n)));
 }
 
+// 最后一次成功读到的配置：设置文件万一被写坏，也不拿空配置把用户的项目冲掉
+let lastGood = null;
+
 export async function readSettings() {
   try {
     const raw = await readFile(SETTINGS_FILE, 'utf8');
-    return normalize(JSON.parse(raw));
-  } catch {
+    const normalized = normalize(JSON.parse(raw));
+    lastGood = normalized;
+    return normalized;
+  } catch (error) {
+    // 文件坏了（断电、并发写或手工改错）先留个副本，再退回上一份好配置
+    if (error?.code !== 'ENOENT') {
+      const backup = `${SETTINGS_FILE}.broken-${Date.now()}`;
+      await copyFile(SETTINGS_FILE, backup).catch(() => {});
+      if (lastGood) return lastGood;
+    }
     const fresh = normalize({
       roots: existsSync(DEFAULT_ROOT) ? [DEFAULT_ROOT] : [],
       activeRoot: existsSync(DEFAULT_ROOT) ? DEFAULT_ROOT : '',
     });
-    await writeSettings(fresh).catch(() => {});
-    return fresh;
+    if (!lastGood) {
+      lastGood = fresh;
+      await writeSettingsNow(fresh).catch(() => {});
+    }
+    return lastGood;
   }
 }
 
-export async function writeSettings(settings) {
+// 所有改设置的入口都排成一队：避免「读整份 → 写整份」互相覆盖，也避免两个写盘抢同一个临时文件
+let settingsQueue = Promise.resolve();
+let writeSeq = 0;
+
+function withSettingsLock(task) {
+  const run = settingsQueue.then(task, task);
+  settingsQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+// Windows 上有别的句柄正在读这个文件时，rename 会短暂报 EPERM/EBUSY：退让几毫秒再试
+async function renameWithRetry(from, to, attempts = 12) {
+  for (let i = 1; i <= attempts; i += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const retriable = ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code);
+      if (!retriable || i === attempts) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 10 * i));
+    }
+  }
+}
+
+async function writeSettingsNow(settings) {
   const normalized = normalize(settings);
   await mkdir(DATA_DIR, { recursive: true });
-  const tmp = `${SETTINGS_FILE}.${process.pid}.tmp`;
+  writeSeq += 1;
+  const tmp = `${SETTINGS_FILE}.${process.pid}.${writeSeq}.tmp`;
   await writeFile(tmp, JSON.stringify(normalized, null, 2), 'utf8');
-  await rename(tmp, SETTINGS_FILE);
+  await renameWithRetry(tmp, SETTINGS_FILE);
+  lastGood = normalized;
   return normalized;
+}
+
+/** 直接覆盖整份配置（会排队，不会和别的改动打架） */
+export function writeSettings(settings) {
+  return withSettingsLock(() => writeSettingsNow(settings));
 }
 
 /** 支持 {projects} / {addProject} / {removeProject} / {projectScripts} / {recent} 等增量更新 */
 export async function applySettingsPatch(body = {}) {
+  return withSettingsLock(() => applySettingsPatchNow(body));
+}
+
+async function applySettingsPatchNow(body = {}) {
   const current = await readSettings();
   let roots = current.roots;
   let activeRoot = current.activeRoot;
@@ -206,20 +258,22 @@ export async function applySettingsPatch(body = {}) {
     languages,
     flow,
   };
-  return writeSettings(next);
+  return writeSettingsNow(next);
 }
 
 /** 记录一次成功发布，供"最近发布"使用 */
 export async function pushRecent(entry) {
-  const current = await readSettings();
-  const item = {
-    dir: entry.dir,
-    name: entry.name || path.basename(entry.dir || ''),
-    version: entry.version || '',
-    targets: Array.isArray(entry.targets) ? entry.targets : [],
-    at: entry.at || new Date().toISOString(),
-    status: entry.status || 'done',
-  };
-  const recent = [item, ...current.recent.filter((r) => r.dir !== item.dir)].slice(0, 8);
-  return writeSettings({ ...current, recent });
+  return withSettingsLock(async () => {
+    const current = await readSettings();
+    const item = {
+      dir: entry.dir,
+      name: entry.name || path.basename(entry.dir || ''),
+      version: entry.version || '',
+      targets: Array.isArray(entry.targets) ? entry.targets : [],
+      at: entry.at || new Date().toISOString(),
+      status: entry.status || 'done',
+    };
+    const recent = [item, ...current.recent.filter((r) => r.dir !== item.dir)].slice(0, 8);
+    return writeSettingsNow({ ...current, recent });
+  });
 }

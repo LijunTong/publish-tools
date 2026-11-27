@@ -896,7 +896,7 @@ function pickHtml(run) {
     .join('');
   return `<div class="pick-card">
     <div class="pick-head">
-      <div class="pick-title">挑一下要上传的文件</div>
+      <div class="pick-title">选择打包产物</div>
       <div class="pick-sub">默认全选当前版本的产物，勾掉的不会传上去。</div>
     </div>
     <div class="pick-tools">
