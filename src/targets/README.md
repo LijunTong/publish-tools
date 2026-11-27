@@ -188,6 +188,8 @@ recipes: [{
 - 市场（`src/targets/market.js`）：`prTitle` / `prBody`，默认由 `prDefaults(ctx, category)` 生成；`src/vendor/market/submit.js` 的 `submitEntry({ title, body })` 优先用传进来的值。改了分类但没改内容时，默认稿会按新分类重新生成（靠比对本来的默认稿判断「改没改」）。
 - Release（`src/targets/github-release.js`）：`title` / `notes`，`payload.name` 用标题、`payload.body` 用说明；标题和说明的末尾版本号都会在升版本时跟着换，不会停在旧版本。
 
+**加 `review: true`** 的字段会进「提交前确认」弹窗（点「开始发布」时，把所有勾选平台里带这个标记的字段一起摆出来，可改可取消）。凡是要原样发到外部给别人看的文字（PR 标题/内容、Release 标题/说明）都应该带这个标记——改完的值会并进该目标的选项里，`steps` 里 `withDefaults` 拿到的就是用户确认过的版本。
+
 写新适配器时照这个模式：默认值在 `fields` 里算好，`steps` 里 `withDefaults(...)` 拿到最终值，**别把自己的默认值直接塞进请求**。
 
 ## 「推代码」是独立阶段（push.js）

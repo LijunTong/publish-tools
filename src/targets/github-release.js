@@ -49,6 +49,7 @@ export function releaseFields(ctx) {
       label: 'Release 标题',
       type: 'text',
       default: releaseTitle(ctx, version),
+      review: true,
       hint: 'GitHub 页面上显示的名字，默认「项目名 v版本」，可改',
     },
     {
@@ -56,6 +57,7 @@ export function releaseFields(ctx) {
       label: '发布说明',
       type: 'textarea',
       default: autoNotes(ctx, version),
+      review: true,
       hint: '按 git 提交自动生成，可直接改；清空则重新生成',
     },
     {

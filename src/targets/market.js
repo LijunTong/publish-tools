@@ -196,6 +196,7 @@ export function marketFields(ctx) {
       label: 'PR 标题',
       type: 'text',
       default: pr.title,
+      review: true,
       hint: '给维护者看的标题，默认就够用',
     },
     {
@@ -204,6 +205,7 @@ export function marketFields(ctx) {
       type: 'textarea',
       rows: 9,
       default: pr.body,
+      review: true,
       hint: '会自动列上检查过的项目；想补充说明就改这里，改了就不再用默认稿',
     },
   ];

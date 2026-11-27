@@ -9,6 +9,7 @@ const state = {
   inspect: null,
   loadingInspect: false,
   sel: { bump: 'none', targets: new Set(), options: {} },
+  starting: false,
   // 用户亲手改过的字段（'目标::字段'），重算时不要把服务端的默认值盖回去
   dirty: {},
   view: 'project',
@@ -1203,6 +1204,74 @@ function renderActionBar() {
   bar.replaceWith(holder.firstElementChild);
 }
 
+/** 勾选的平台里，哪些字段是「要提交给外部看的文字」（PR / Release 的标题与正文） */
+function reviewFieldsOf(card) {
+  return (card.fields || [])
+    .filter((field) => field.review === true)
+    .map((field) => ({ ...field, value: state.sel.options[card.id]?.[field.key] ?? field.default ?? '' }));
+}
+
+function reviewCards() {
+  const targets = [...state.sel.targets];
+  const cards = (state.inspect?.targets || []).filter((card) => targets.includes(card.id) && !card.auto);
+  return cards
+    .map((card) => ({ card, fields: reviewFieldsOf(card) }))
+    .filter((item) => item.fields.length > 0);
+}
+
+/** 真要提交之前，先把要发出去的文字摆出来让人确认（改了就按改的提交） */
+function openReviewModal() {
+  const items = reviewCards();
+  const version = state.inspect?.preview?.version || state.inspect?.project?.version || '';
+  const modal = $('#modal');
+  modal.innerHTML = `<div class="modal-card wide review-card">
+    <div class="modal-head"><div class="modal-title">确认要提交的内容</div><button class="back-btn" data-close="1" title="关闭">×</button></div>
+    <div class="modal-body">
+      <p class="review-summary">${esc(state.inspect?.project?.name || '')}${version ? ` · ${esc(version)}` : ''} · ${items.map((item) => esc(item.card.title)).join(' + ')}</p>
+      ${items
+        .map(
+          (item) => `<div class="review-block" data-review-target="${esc(item.card.id)}">
+            <div class="review-title">${esc(item.card.title)}</div>
+            ${item.fields
+              .map(
+                (field) => `<div class="field">
+                  <div class="field-label">${esc(field.label)}</div>
+                  ${
+                    field.type === 'textarea'
+                      ? `<textarea class="control" rows="${Number(field.rows) || 8}" data-review-key="${esc(field.key)}">${esc(field.value)}</textarea>`
+                      : `<input class="control" type="text" data-review-key="${esc(field.key)}" value="${esc(field.value)}">`
+                  }
+                </div>`,
+              )
+              .join('')}
+          </div>`,
+        )
+        .join('')}
+      <p class="field-hint">这些文字会原样提交（开 PR / 建 Release）。改完点「确认，开始发布」。</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-ghost btn-sm" data-close="1">取消</button>
+      <button class="btn btn-primary btn-sm" data-act="review-start">确认，开始发布</button>
+    </div>
+  </div>`;
+  modal.hidden = false;
+}
+
+/** 把确认框里的改动写回选项，然后真的开始 */
+function confirmReviewAndStart() {
+  const blocks = [...document.querySelectorAll('#modal [data-review-target]')];
+  for (const block of blocks) {
+    const id = block.dataset.reviewTarget;
+    state.sel.options[id] = state.sel.options[id] || {};
+    for (const control of block.querySelectorAll('[data-review-key]')) {
+      state.sel.options[id][control.dataset.reviewKey] = control.value;
+      state.dirty[`${id}::${control.dataset.reviewKey}`] = control.value;
+    }
+  }
+  closeModal();
+  startRun();
+}
+
 async function startRun() {
   const info = state.inspect;
   if (!info) return;
@@ -1211,6 +1280,12 @@ async function startRun() {
     toast('先勾选至少一个发布平台', true);
     return;
   }
+  // 有要提交的对外文字时，先让人确认一遍
+  if (reviewCards().length && !state.starting) {
+    openReviewModal();
+    return;
+  }
+  state.starting = true;
   const options = {};
   for (const id of targets) options[id] = { ...(state.sel.options[id] || {}) };
   try {
@@ -1234,6 +1309,8 @@ async function startRun() {
     connectRun(res.runId);
   } catch (err) {
     toast(err.message, true);
+  } finally {
+    state.starting = false;
   }
 }
 
@@ -1983,6 +2060,7 @@ function bindEvents() {
       syncPickCount();
     } else if (act === 'pick-confirm') submitChoice();
     else if (act === 'start') startRun();
+    else if (act === 'review-start') confirmReviewAndStart();
     else if (act === 'cancel') cancelRun();
     else if (act === 'resume') resumeRun();
     else if (act === 'back') backToProject();

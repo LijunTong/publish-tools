@@ -210,3 +210,11 @@ test('Release 标题：默认「项目名 v版本」，也能手改', async () =
   assert.equal(releaseTitle({ ...ctx, tagName: '' }, '2.0.0'), 'demo v2.0.0');
   assert.equal(releaseTitle({ name: 'demo', pkg: null, version: '' }, ''), 'demo');
 });
+
+test('Release 标题和说明也会进「提交前确认」清单', async () => {
+  const { getTarget } = await import('../src/targets/index.js');
+  const release = getTarget('github-release');
+  const fields = await release.fields({ name: 'demo', pkg: null, version: '1.0.0', tagName: 'v1.0.0' });
+  const reviewed = fields.filter((field) => field.review === true).map((field) => field.key);
+  assert.deepEqual(reviewed, ['title', 'notes']);
+});

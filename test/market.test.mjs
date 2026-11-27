@@ -186,3 +186,16 @@ test('PR 标题和内容：默认稿能预填，改过就用改过的', async ()
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('PR 标题和内容会进「提交前确认」清单（review 标记）', async () => {
+  const dir = await makePlugin(ROUTES_ONLY);
+  try {
+    const { buildContext } = await import('../src/lib/context.js');
+    const ctx = await buildContext(dir);
+    const fields = marketFields(ctx);
+    const reviewed = fields.filter((field) => field.review === true).map((field) => field.key);
+    assert.deepEqual(reviewed, ['prTitle', 'prBody']);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

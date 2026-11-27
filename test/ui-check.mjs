@@ -545,6 +545,49 @@ await sleep(2500);
 const afterPick = await fetch(`${BASE}/api/run/${pickRunId}`).then((res) => res.json());
 check('点「继续发布」后运行不再停在等待', afterPick.status !== 'waiting' && Array.isArray(afterPick.choices?.artifacts) && afterPick.choices.artifacts.length === 2, `状态 ${afterPick.status}，选了 ${afterPick.choices?.artifacts?.length} 个`);
 
+// 11a) 点「开始发布」先弹出「确认要提交的内容」，取消就不发
+const prDir0 = 'E:\\AIAgentWorkspace\\Project\\git-branch-tool';
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(prDir0)}`)}; true`);
+await sleep(2500);
+const beforeRuns = (await fetch(`${BASE}/api/history`).then((r) => r.json())).items.length;
+const reviewPanel = await evaluate(
+  ws,
+  `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < 40; i += 1) {
+      if (document.querySelector('[data-card-id=market]')) break;
+      await sleep(250);
+    }
+    document.querySelector('[data-act=start]')?.click();
+    await sleep(600);
+    const modal = document.querySelector('#modal');
+    const out = {
+      hidden: modal.hidden,
+      title: modal.querySelector('.modal-title')?.innerText || '',
+      blocks: [...modal.querySelectorAll('[data-review-target]')].map((b) => b.dataset.reviewTarget),
+      keys: [...modal.querySelectorAll('[data-review-key]')].map((c) => c.dataset.reviewKey),
+      values: [...modal.querySelectorAll('[data-review-key]')].map((c) => String(c.value).slice(0, 24)),
+    };
+    modal.querySelector('[data-close]')?.click();
+    await sleep(300);
+    out.closedAgain = document.querySelector('#modal').hidden;
+    return out;
+  })()`,
+);
+const afterRuns = (await fetch(`${BASE}/api/history`).then((r) => r.json())).items.length;
+check(
+  '点「开始发布」先确认要提交的文字，取消就不发',
+  reviewPanel?.hidden === false &&
+    /确认要提交的内容/.test(reviewPanel?.title || '') &&
+    (reviewPanel?.blocks || []).includes('market') &&
+    (reviewPanel?.keys || []).includes('prTitle') &&
+    (reviewPanel?.keys || []).includes('prBody') &&
+    /^Add /.test(String(reviewPanel?.values?.[0] || '')) &&
+    reviewPanel?.closedAgain === true &&
+    afterRuns === beforeRuns,
+  `面板「${reviewPanel?.title}」｜块 ${(reviewPanel?.blocks || []).join(',')}｜字段 ${(reviewPanel?.keys || []).join(',')}｜首值 ${String(reviewPanel?.values?.[0] || '').slice(0, 20)}｜关闭 ${reviewPanel?.closedAgain}｜运行 ${beforeRuns} → ${afterRuns}`,
+);
+
 // 11) 市场卡的 PR 标题 / 内容能改，重算也不会被冲掉
 const prDir = 'E:\\AIAgentWorkspace\\Project\\git-branch-tool';
 await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(prDir)}`)}; true`);
