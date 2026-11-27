@@ -157,7 +157,10 @@ test('GitHub Release：只管建 Release，推代码与打包都不在它这里'
     assert.match(detect.reason, /不是一个 git 仓库/);
 
     const fields = await release.fields(ctx);
-    assert.deepEqual(fields.map((field) => field.key), ['notes', 'prerelease']);
+    assert.deepEqual(fields.map((field) => field.key), ['title', 'notes', 'prerelease']);
+    const title = fields.find((field) => field.key === 'title');
+    assert.equal(title.type, 'text');
+    assert.match(title.default, / v?\d+\.\d+\.\d+$/);
 
     const keys = (await release.steps(ctx, {})).map((step) => step.key);
     assert.deepEqual(keys, ['github-release/preflight', 'github-release/release']);
@@ -198,4 +201,12 @@ test('打包：项目自己的脚本排在最前，没认出语言也能用', as
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test('Release 标题：默认「项目名 v版本」，也能手改', async () => {
+  const { releaseTitle } = await import('../src/targets/github-release.js');
+  const ctx = { name: 'demo', pkg: null, version: '1.2.3', tagName: 'v1.2.3' };
+  assert.equal(releaseTitle(ctx, '1.2.3'), 'demo v1.2.3');
+  assert.equal(releaseTitle({ ...ctx, tagName: '' }, '2.0.0'), 'demo v2.0.0');
+  assert.equal(releaseTitle({ name: 'demo', pkg: null, version: '' }, ''), 'demo');
 });

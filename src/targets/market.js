@@ -8,7 +8,7 @@ import {
   checkRepository,
 } from '../vendor/market/checks.js';
 import { buildEntry, entryFileName, ENTRY_DIR } from '../vendor/market/entry.js';
-import { submitEntry, UPSTREAM } from '../vendor/market/submit.js';
+import { submitEntry, pullRequestBody, UPSTREAM } from '../vendor/market/submit.js';
 import { createGithub } from '../lib/github.js';
 import { detectAdmission } from '../lib/admission.js';
 import { tokenFor } from '../lib/credentials.js';
@@ -129,10 +129,27 @@ function iconDefault(ctx) {
   return `https://raw.githubusercontent.com/${gh.slug}/${encodeURIComponent(branch)}/${encoded}`;
 }
 
+/** 这个仓库在清单里的条目路径（PR 内容里要写出来） */
+function entryPathOf(ctx) {
+  const repo = ctx.git?.github?.slug || ctx.pkgName || ctx.name;
+  return `${ENTRY_DIR}/${entryFileName(repo)}`;
+}
+
+/** PR 标题与内容的默认稿：按当前分类生成，用户改过就不覆盖 */
+function prDefaults(ctx, category) {
+  const repo = ctx.git?.github?.slug || ctx.pkgName || ctx.name;
+  const notes = [`category: ${category}`, `repo: ${repo}`];
+  return {
+    title: `Add ${repo}`,
+    body: pullRequestBody({ repo, category, notes, entryPath: entryPathOf(ctx) }),
+  };
+}
+
 export function marketFields(ctx) {
   const desc = descriptionDefaults(ctx.pkg);
   const admit = admissionDefaults(ctx);
   const category = resolveCategory(undefined, ctx.pkg?.keywords) || 'tools';
+  const pr = prDefaults(ctx, category);
   return [
     {
       key: 'category',
@@ -173,6 +190,21 @@ export function marketFields(ctx) {
       default: iconDefault(ctx),
       optional: true,
       hint: '必须是 GitHub 托管的 PNG / JPEG / WebP',
+    },
+    {
+      key: 'prTitle',
+      label: 'PR 标题',
+      type: 'text',
+      default: pr.title,
+      hint: '给维护者看的标题，默认就够用',
+    },
+    {
+      key: 'prBody',
+      label: 'PR 内容',
+      type: 'textarea',
+      rows: 9,
+      default: pr.body,
+      hint: '会自动列上检查过的项目；想补充说明就改这里，改了就不再用默认稿',
     },
   ];
 }
@@ -274,6 +306,13 @@ const target = {
     const resolved = withDefaults(marketFields(ctx), options);
     const gh = ctx.git?.github;
     const repo = gh ? gh.slug : '';
+    // 内容没被改过（还是默认稿）时按最终分类重新生成，改过就用用户写的
+    const stockBody = prDefaults(ctx, resolveCategory(undefined, ctx.pkg?.keywords) || 'tools').body;
+    const prTitle = String(resolved.prTitle || '').trim() || `Add ${repo}`;
+    const prBody =
+      !String(resolved.prBody || '').trim() || resolved.prBody === stockBody
+        ? prDefaults(ctx, resolved.category).body
+        : resolved.prBody;
 
     return [
       {
@@ -318,8 +357,10 @@ const target = {
             repo,
             category: resolved.category,
             entry: innerCtx.marketEntry || '',
-            entryPath: `${ENTRY_DIR}/${entryFileName(repo)}`,
+            entryPath: entryPathOf(innerCtx),
             notes: [`category: ${resolved.category}`, `repo: ${repo}`],
+            title: prTitle,
+            body: prBody,
             log: (line) => api.log(line),
           });
           api.link(result.url, '查看 Pull Request');

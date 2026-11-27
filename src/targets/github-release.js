@@ -34,9 +34,23 @@ function autoNotes(ctx, version) {
   }
 }
 
+/** Release 名称：类型 HTML <title>，默认「项目名 v1.2.3」，跟着版本号走 */
+export function releaseTitle(ctx, version) {
+  const name = appName(ctx);
+  const version2 = String(version || ctx.version || '');
+  return version2 ? `${name} ${innerTag(ctx, version2)}` : name;
+}
+
 export function releaseFields(ctx) {
   const version = String(ctx.version || '');
   return [
+    {
+      key: 'title',
+      label: 'Release 标题',
+      type: 'text',
+      default: releaseTitle(ctx, version),
+      hint: 'GitHub 页面上显示的名字，默认「项目名 v版本」，可改',
+    },
     {
       key: 'notes',
       label: '发布说明',
@@ -121,6 +135,16 @@ const target = {
 
   async steps(ctx, options) {
     const resolved = withDefaults(releaseFields(ctx), options);
+    const titleOf = (version) => {
+      const raw = String(resolved.title || '').trim();
+      if (!raw) return releaseTitle(ctx, version);
+      // 末尾是版本号（v1.2.3 / 1.2.3）时，升级版本后标题不会停在旧版本
+      if (/(?:^|\s)v?\d+\.\d+\.\d+$/.test(raw)) {
+        const prefix = raw.replace(/(?:^|\s)v?\d+\.\d+\.\d+$/, '').trim() || appName(ctx);
+        return `${prefix} ${innerTag(ctx, version)}`;
+      }
+      return raw;
+    };
     const notesOf = (version) => {
       const raw = String(resolved.notes || '').trim();
       if (!raw) return autoNotes(ctx, version);
@@ -189,7 +213,7 @@ const target = {
           }
 
           const payload = {
-            name: tag,
+            name: titleOf(version),
             body: notesOf(version),
             draft: false,
             prerelease: resolved.prerelease === true,

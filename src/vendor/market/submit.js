@@ -103,13 +103,19 @@ export async function submitEntry(options) {
   log(`→ ${entryPath}`)
   await client.orThrow(`/repos/${fork}/contents/${entryPath}`, { method: 'PUT', body: put })
 
+  // [publish-tools] 标题和内容允许调用方覆盖（发布台里可以改），没给就用默认稿
+  const title = String(options.title || '').trim() || `Add ${repo}`
+  const body =
+    String(options.body || '').trim() ||
+    pullRequestBody({ repo, category: options.category, notes: options.notes, entryPath })
+
   const pull = await client.request(`/repos/${upstream}/pulls`, {
     method: 'POST',
     body: {
-      title: `Add ${repo}`,
+      title,
       head: `${me}:${branch}`,
       base: upstreamBranch,
-      body: pullRequestBody({ repo, category: options.category, notes: options.notes, entryPath }),
+      body,
     },
   })
   if (!pull.ok) {

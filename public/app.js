@@ -525,7 +525,7 @@ function fieldControl(targetId, field) {
   if (field.type === 'textarea') {
     return `<div class="field">
       <div class="field-label">${esc(field.label)} ${field.hint ? `<span class="field-hint">${esc(field.hint)}</span>` : ''}</div>
-      <textarea class="control" rows="6" data-opt="${esc(targetId)}" data-key="${esc(field.key)}">${esc(value || '')}</textarea>
+      <textarea class="control" rows="${Number(field.rows) || 6}" data-opt="${esc(targetId)}" data-key="${esc(field.key)}">${esc(value || '')}</textarea>
     </div>`;
   }
   const type = field.type === 'number' ? 'number' : 'text';

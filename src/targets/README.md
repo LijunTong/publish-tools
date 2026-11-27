@@ -181,6 +181,15 @@ recipes: [{
 做占位符展开、`conditionHolds(when, dir, pkg)` 判条件、`createZip` 打 zip。
 `src/targets/github-release.js` 是唯一的参考实现。
 
+## 可编辑的对外文案（PR / Release）
+
+对外的标题和正文都由 `fields` 提供、由 `steps` 传下去，用户改了就用用户的，没改就用默认稿：
+
+- 市场（`src/targets/market.js`）：`prTitle` / `prBody`，默认由 `prDefaults(ctx, category)` 生成；`src/vendor/market/submit.js` 的 `submitEntry({ title, body })` 优先用传进来的值。改了分类但没改内容时，默认稿会按新分类重新生成（靠比对本来的默认稿判断「改没改」）。
+- Release（`src/targets/github-release.js`）：`title` / `notes`，`payload.name` 用标题、`payload.body` 用说明；标题和说明的末尾版本号都会在升版本时跟着换，不会停在旧版本。
+
+写新适配器时照这个模式：默认值在 `fields` 里算好，`steps` 里 `withDefaults(...)` 拿到最终值，**别把自己的默认值直接塞进请求**。
+
 ## 「推代码」是独立阶段（push.js）
 
 以前推分支/推 tag 埋在 `github-release` 的步骤里，导致「只发 npm」也得建一个 Release。现在 `src/targets/push.js` 单独负责：

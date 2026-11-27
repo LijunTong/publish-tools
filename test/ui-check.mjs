@@ -545,6 +545,45 @@ await sleep(2500);
 const afterPick = await fetch(`${BASE}/api/run/${pickRunId}`).then((res) => res.json());
 check('点「继续发布」后运行不再停在等待', afterPick.status !== 'waiting' && Array.isArray(afterPick.choices?.artifacts) && afterPick.choices.artifacts.length === 2, `状态 ${afterPick.status}，选了 ${afterPick.choices?.artifacts?.length} 个`);
 
+// 11) 市场卡的 PR 标题 / 内容能改，重算也不会被冲掉
+const prDir = 'E:\\AIAgentWorkspace\\Project\\git-branch-tool';
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(prDir)}`)}; true`);
+await sleep(2500);
+const prFields = await evaluate(
+  ws,
+  `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < 40; i += 1) {
+      if (document.querySelector('[data-card-id=market]')) break;
+      await sleep(250);
+    }
+    const card = document.querySelector('[data-card-id=market]');
+    if (!card) return { error: '没有市场卡' };
+    if (card.classList.contains('collapsed')) card.querySelector('.target-head, .card-head, header')?.click();
+    await sleep(600);
+    const field = () => document.querySelector('[data-card-id=market] input[data-key=prTitle]');
+    const bodyOf = () => document.querySelector('[data-card-id=market] textarea[data-key=prBody]');
+    if (!field() || !bodyOf()) return { error: '没找到 PR 标题或内容输入框' };
+    const before = { title: field().value, bodyHead: bodyOf().value.split(String.fromCharCode(10))[0], rows: bodyOf().rows };
+    const input = field();
+    input.value = '改过的标题';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    await sleep(1800);
+    document.querySelector('[data-card-recheck=market]')?.click();
+    await sleep(1800);
+    const card2 = document.querySelector('[data-card-id=market]');
+    if (card2?.classList.contains('collapsed')) card2.querySelector('.target-head, .card-head, header')?.click();
+    await sleep(500);
+    return { before, after: field()?.value || '' };
+  })()`,
+);
+check(
+  '市场卡能改 PR 标题和内容，重算不会把手改的标题冲掉',
+  !prFields?.error && /^Add /.test(prFields?.before?.title || '') && prFields?.before?.rows === 9 && prFields?.after === '改过的标题',
+  prFields?.error || `默认「${prFields?.before?.title}」｜首行 ${String(prFields?.before?.bodyHead).slice(0, 30)}｜${prFields?.before?.rows} 行｜重算后「${prFields?.after}」`,
+);
+
 await seedScript(null).catch(() => null);
 await post('/api/projects/close', { dir: pickDir });
 await rm(path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${pickRunId}.json`), { force: true });

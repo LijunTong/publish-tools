@@ -133,3 +133,56 @@ test('中文描述优先取 package.json 的 description-zh', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('PR 标题和内容：默认稿能预填，改过就用改过的', async () => {
+  const dir = await makePlugin(ROUTES_ONLY);
+  try {
+    const { buildContext } = await import('../src/lib/context.js');
+    const ctx = await buildContext(dir);
+    const fields = marketFields(ctx);
+    const title = fields.find((field) => field.key === 'prTitle');
+    const body = fields.find((field) => field.key === 'prBody');
+    assert.ok(title && body, 'PR 标题和内容应该是可改的字段');
+    assert.equal(title.default, `Add ${ctx.pkgName}`);
+    assert.match(body.default, /Adds \*\*/);
+    assert.equal(body.type, 'textarea');
+
+    const received = {};
+    const client = {
+      token: 'x',
+      async orThrow(path) {
+        if (path === '/user') return { login: 'me' };
+        if (path.includes('/git/ref/heads/main')) return { object: { sha: 'abc' } };
+        return {};
+      },
+      async request(path, init) {
+        if (path.endsWith('/pulls') && init?.method === 'POST') {
+          received.title = init.body.title;
+          received.body = init.body.body;
+          return { ok: true, data: { html_url: 'https://github.com/x/y/pull/1' } };
+        }
+        if (path.startsWith('/repos/me/awesome-dsh-plugin?')) return { ok: true, data: {} };
+        if (path.endsWith('/git/ref/heads/add-demo-plugin')) return { ok: false, status: 404 };
+        if (path.includes('/contents/')) return { ok: false, status: 404 };
+        return { ok: true, data: {} };
+      },
+    };
+    const { submitEntry } = await import('../src/vendor/market/submit.js');
+    await submitEntry({
+      client,
+      repo: 'me/demo-plugin',
+      category: 'tools',
+      entry: 'name: demo\n',
+      entryPath: 'data/plugins/me__demo-plugin.yml',
+      notes: [],
+      title: '我自己写的标题',
+      body: '我自己写的说明。',
+      sleep: async () => {},
+      forkAttempts: 1,
+    });
+    assert.equal(received.title, '我自己写的标题');
+    assert.equal(received.body, '我自己写的说明。');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
