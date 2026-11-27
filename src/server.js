@@ -84,7 +84,16 @@ async function handleApi(req, res, url) {
   }
   if (pathname === '/api/inspect' && method === 'POST') {
     const body = await readJsonBody(req);
-    return sendJson(res, 200, await inspectProject({ dir: str(body.dir, 1024), options: body.options || {} }));
+    // bump 必须有：卡片要按选中的版本号算预览（发布说明标题、tag、产物文件名）
+    return sendJson(
+      res,
+      200,
+      await inspectProject({
+        dir: str(body.dir, 1024),
+        bump: body.bump === undefined || body.bump === null ? undefined : str(body.bump, 16),
+        options: body.options || {},
+      }),
+    );
   }
   if (pathname === '/api/languages' && method === 'GET') {
     return sendJson(res, 200, listLanguagesPayload());

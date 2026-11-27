@@ -106,6 +106,35 @@ const changed = await evaluate(
 );
 check('改字段后检查项重算', changed?.ok && changed.before !== changed.after, `${changed?.reason || `${changed?.options?.length} 种方式`}`);
 
+// 3b) 选版本号档位 → 下面卡片的预览（打包版本、发布说明标题）跟着变
+const bumpPreview = await evaluate(
+  ws,
+  `(async () => {
+    const read = () => {
+      const notes = document.querySelector('[data-opt="github-release"][data-key="notes"]')?.value || '';
+      const items = [...document.querySelectorAll('[data-card-id="build"] .check-title')].map((el) => el.innerText.trim());
+      const bar = document.querySelector('.action-summary span')?.innerText.trim() || '';
+      return { notes: notes.split(String.fromCharCode(10))[0] || '', version: items.find((t) => t.startsWith('版本')) || '', bar };
+    };
+    const click = (level) => document.querySelector('[data-bump="' + level + '"]')?.click();
+    click('none');
+    await new Promise((r) => setTimeout(r, 2000));
+    const none = read();
+    click('patch');
+    await new Promise((r) => setTimeout(r, 2000));
+    const patch = read();
+    return { none, patch };
+  })()`,
+);
+check(
+  '选不同版本号，卡片预览跟着变',
+  Boolean(bumpPreview?.none?.version) &&
+    bumpPreview.none.version !== bumpPreview.patch?.version &&
+    bumpPreview.none.notes !== bumpPreview.patch?.notes &&
+    /→/.test(bumpPreview.patch?.bar || ''),
+  `版本项 ${bumpPreview?.none?.version} → ${bumpPreview?.patch?.version}；说明 ${bumpPreview?.none?.notes} → ${bumpPreview?.patch?.notes}`,
+);
+
 // 4) 点「打开项目」真的会打开目录浏览器，且能进到子目录
 const browse = await evaluate(
   ws,

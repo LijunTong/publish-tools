@@ -9,6 +9,8 @@ const state = {
   inspect: null,
   loadingInspect: false,
   sel: { bump: 'none', targets: new Set(), options: {} },
+  // 用户亲手改过的字段（'目标::字段'），重算时不要把服务端的默认值盖回去
+  dirty: {},
   view: 'project',
   run: null,
   runId: '',
@@ -148,6 +150,9 @@ function elapsed(step) {
 }
 
 /* ---------------------------------- 启动 ---------------------------------- */
+// 调试句柄：ui-check 和排查时可以直接读 state，不影响界面
+if (typeof window !== 'undefined') window.__pt = { state };
+
 async function boot() {
   try {
     state.boot = await api('/api/state');
@@ -1056,6 +1061,7 @@ async function selectProject(dir) {
     const options = {};
     for (const card of info.targets) options[card.id] = { ...(card.options || {}) };
     state.sel = { bump: info.bump?.value || 'none', targets: enabled, options, manualOff: new Set() };
+    state.dirty = {};
   } catch (err) {
     if (state.selected !== dir) return;
     state.inspect = null;
@@ -1066,6 +1072,16 @@ async function selectProject(dir) {
   }
 }
 
+// 服务端的字段默认值 + 用户手改过的值：手改的优先，其它跟着服务端走
+function mergeKeptEdits(card) {
+  const merged = { ...(card.options || {}) };
+  for (const [stamp, value] of Object.entries(state.dirty || {})) {
+    const [id, key] = stamp.split('::');
+    if (id === card.id) merged[key] = value;
+  }
+  return merged;
+}
+
 // 选项会改变检查项（打包方式、分类、描述……），改完重算；单张卡也能单独重算
 async function recheck(onlyId) {
   const dir = state.selected;
@@ -1074,7 +1090,11 @@ async function recheck(onlyId) {
   for (const [id, value] of Object.entries(state.sel.options)) options[id] = { ...value };
   if (onlyId) state.cardBusy = onlyId;
   try {
-    const info = await api('/api/inspect', { method: 'POST', body: { dir, options } });
+    // 带上当前选的版本号：卡片要按「这次要发的版本」算预览（发布说明标题、tag、产物文件名）
+    const info = await api('/api/inspect', {
+      method: 'POST',
+      body: { dir, bump: state.sel.bump, options },
+    });
     if (state.selected !== dir) return;
 
     if (onlyId) {
@@ -1082,7 +1102,7 @@ async function recheck(onlyId) {
       if (!fresh) return;
       const targets = (state.inspect.targets || []).map((card) => (card.id === onlyId ? fresh : card));
       state.inspect = { ...state.inspect, targets };
-      state.sel.options[onlyId] = { ...(fresh.options || {}) };
+      state.sel.options[onlyId] = mergeKeptEdits(fresh);
       if (!fresh.detect?.ok || fresh.blocked) state.sel.targets.delete(onlyId);
       else if (fresh.enabled && !state.sel.manualOff?.has(onlyId)) state.sel.targets.add(onlyId);
       renderCard(fresh);
@@ -1098,8 +1118,8 @@ async function recheck(onlyId) {
       else if (state.sel.targets.has(card.id) && !card.blocked) next.add(card.id); // 仍可发，保留勾选
     }
     state.sel.targets = next;
-    // 服务端返回的是合并后的最终选项，直接采用，避免把旧值盖回去
-    for (const card of info.targets) state.sel.options[card.id] = { ...(card.options || {}) };
+    // 服务端返回的是合并后的最终选项，直接采用，避免把旧值盖回去；用户手改过的字段保留
+    for (const card of info.targets) state.sel.options[card.id] = mergeKeptEdits(card);
     renderPanel();
   } catch (err) {
     toast(err.message, true);
@@ -1148,7 +1168,8 @@ async function startRun() {
       method: 'POST',
       body: {
         dir: info.project.dir,
-        version: info.project.version,
+        // 卡片是按选中档位预览的，运行头也照这个版本显示（真正改文件仍由 bump 步骤做）
+        version: info.preview?.version || info.project.version,
         bump: state.sel.bump,
         targets,
         options,
@@ -1818,8 +1839,14 @@ function bindEvents() {
   $('#panel').addEventListener('click', (event) => {
     const bumpBtn = event.target.closest('[data-bump]');
     if (bumpBtn) {
-      state.sel.bump = bumpBtn.dataset.bump;
-      renderPanel();
+      const level = bumpBtn.dataset.bump;
+      if (level === state.sel.bump) return;
+      state.sel.bump = level;
+      // 发布说明里写着版本号：没手改过就丢掉旧值让它按新版本重新生成，改过则原样留着
+      if (!state.dirty['github-release::notes']) delete state.sel.options['github-release']?.notes;
+      delete state.dirty['github-release::notes'];
+      renderPanel(); // 先让当前档位亮起来
+      recheck(); // 再让下面各卡按新版本重算检查项与预览
       return;
     }
     if (event.target.closest('[data-card-script]')) {
@@ -1880,6 +1907,7 @@ function bindEvents() {
       const { opt, key } = control.dataset;
       state.sel.options[opt] = state.sel.options[opt] || {};
       state.sel.options[opt][key] = control.type === 'checkbox' ? control.checked : control.value;
+      state.dirty[`${opt}::${key}`] = state.sel.options[opt][key];
       recheck(opt); // 字段改了，重算这张卡的检查项
     }
   });
@@ -1891,6 +1919,7 @@ function bindEvents() {
     const { opt, key } = control.dataset;
     state.sel.options[opt] = state.sel.options[opt] || {};
     state.sel.options[opt][key] = control.value;
+    state.dirty[`${opt}::${key}`] = control.value;
     clearTimeout(state.optTimer);
     state.optTimer = setTimeout(() => recheck(opt), 700);
   });
@@ -2212,6 +2241,7 @@ async function saveScriptDraft(options = {}) {
     const opts = {};
     for (const card of res.inspect.targets) opts[card.id] = { ...(card.options || {}) };
     state.sel = { bump: res.inspect.bump?.value || 'none', targets: enabled, options: opts, manualOff: new Set() };
+    state.dirty = {};
   }
   renderTopbar();
   renderProjects();

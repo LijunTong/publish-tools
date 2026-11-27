@@ -80,14 +80,29 @@ async function inspectTarget(target, ctx, givenOptions) {
   };
 }
 
+/** 选中的版本号档位对应的新版本（none/空 → 返回空字符串，表示不改版本） */
+function versionForLevel(info, level) {
+  const pick = String(level || 'none');
+  if (pick === 'none') return '';
+  return info.options.find((option) => option.level === pick)?.value || '';
+}
+
 /** 选中一个项目后的详情：三个目标卡各自需要什么、缺什么 */
-export async function inspectProject({ dir, options } = {}) {
+export async function inspectProject({ dir, bump: bumpLevel, options } = {}) {
   const target = String(dir || '').trim();
   if (!target) throw new Error('没有选择项目目录');
   if (!existsSync(target)) throw new Error(`目录不存在：${target}`);
   const ctx = await buildContext(target);
-  const cards = await Promise.all(targets.map((item) => inspectTarget(item, ctx, options || {})));
   const bump = bumpInfo(ctx);
+  // 没传档位时按推荐的档位预览：首屏就是「补丁 1.0.5」，不会出现「上面写着 1.0.5、下面还写 1.0.4」
+  const level = bumpLevel === undefined || bumpLevel === null ? bump.value : String(bumpLevel);
+  const previewVersion = versionForLevel(bump, level);
+  // 版本号选好之后，下面各卡看到的应该是「这次要发的版本」：
+  // 发布说明的标题、tag、产物文件名都跟着变，用户才能提前确认。
+  const cardCtx = previewVersion
+    ? { ...ctx, version: previewVersion, info: { ...(ctx.info || {}), version: previewVersion } }
+    : ctx;
+  const cards = await Promise.all(targets.map((item) => inspectTarget(item, cardCtx, options || {})));
 
   return {
     project: {
@@ -117,6 +132,8 @@ export async function inspectProject({ dir, options } = {}) {
         }
       : null,
     bump,
+    // 卡片是按哪个版本号算出来的（前端拿它对齐底部条与提示）
+    preview: { bump: level || 'none', version: previewVersion || String(ctx.version || '') },
     targets: cards,
     credentials: ctx.credentials || null,
   };
