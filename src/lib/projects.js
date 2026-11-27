@@ -184,12 +184,26 @@ export async function scanRoot(root, depth = 1) {
   return result;
 }
 
-/** 单个目录的项目摘要（手动打开项目时用，不做整棵目录扫描） */
+/**
+ * 单个目录的项目摘要（手动打开项目时用，不做整棵目录扫描）。
+ *
+ * 认不出来的目录也要给出一行——扫描时可以跳过无关目录，但用户自己点进来的
+ * 项目如果从左侧凭空消失，看起来就像「打开一下就没了」。所以这里返回带 error
+ * 的占位条目，让界面能把原因写出来。
+ */
 export async function summarizeProject(dir) {
   const settings = await readSettings();
   const profiles = mergeProfiles(settings.languages);
   const signature = languagesSignature(settings.languages);
-  return readEntry(dir, profiles, signature, { deep: true });
+  const entry = await readEntry(dir, profiles, signature, { deep: true });
+  if (entry) return entry;
+
+  const stat = await statSafe(dir);
+  const pkg = stat ? await readPkgSafe(dir) : null;
+  const info = stat ? await readProjectInfo(dir, null, {}) : { name: path.basename(dir) };
+  const base = summarize(dir, pkg, null, info);
+  const error = stat ? '没认出是什么项目：没有匹配的语言档案，也不是 git 仓库' : '这个目录不存在了';
+  return { ...base, badges: [], publishable: false, error };
 }
 
 export async function scanRoots(roots, depth = 1) {

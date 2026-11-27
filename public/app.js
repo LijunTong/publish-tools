@@ -302,6 +302,7 @@ function renderProjects() {
           <i class="badge-dot ${badges.has('npm') ? 'on' : ''}" title="npm"></i>
           <i class="badge-dot ${badges.has('github-release') ? 'on release' : ''}" title="Release"></i>
         </span>
+        ${item.error ? `<span class="project-warn" title="${esc(item.error)}">!</span>` : ''}
         <span class="project-close" data-close-project="${esc(item.dir)}" title="从列表里拿掉">×</span>
       </button>`;
     })
@@ -2250,7 +2251,8 @@ async function openProjectFromPicker(dir) {
   renderProjects();
   renderRecent();
   selectProject(res.dir);
-  toast(res.already ? '这个项目已经在列表里' : `已打开 ${res.project?.displayName || res.project?.name || dir}`);
+  if (res.project?.error) toast(`${res.project.name || dir}：${res.project.error}`, true);
+  else toast(res.already ? '这个项目已经在列表里' : `已打开 ${res.project?.displayName || res.project?.name || dir}`);
 }
 
 bindEvents();

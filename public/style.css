@@ -1054,3 +1054,18 @@ textarea.control.code {
 .pick-name { font-family: var(--mono); font-size: 12px; word-break: break-all; }
 .pick-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .pick-hint { font-size: 11.5px; color: var(--text-mute); }
+
+/* 认不出来的项目：留在列表里，但标一个感叹号，别让它看起来消失了 */
+.project-warn {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background: rgba(245, 158, 11, 0.18);
+  color: #f59e0b;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 15px;
+  text-align: center;
+}
