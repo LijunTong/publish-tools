@@ -476,14 +476,17 @@ function renderPanel() {
 function fieldControl(targetId, field) {
   const value = state.sel.options[targetId]?.[field.key];
   if (field.type === 'select') {
-    return `<select class="control" data-opt="${esc(targetId)}" data-key="${esc(field.key)}">
-      ${(field.options || [])
-        .map(
-          (opt) =>
-            `<option value="${esc(opt.value)}" ${String(value) === String(opt.value) ? 'selected' : ''}>${esc(opt.label)}</option>`,
-        )
-        .join('')}
-    </select>`;
+    return `<div class="field">
+      <div class="field-label">${esc(field.label)} ${field.hint ? `<span class="field-hint">${esc(field.hint)}</span>` : ''}</div>
+      <select class="control" data-opt="${esc(targetId)}" data-key="${esc(field.key)}">
+        ${(field.options || [])
+          .map(
+            (opt) =>
+              `<option value="${esc(opt.value)}" ${String(value) === String(opt.value) ? 'selected' : ''}>${esc(opt.label)}</option>`,
+          )
+          .join('')}
+      </select>
+    </div>`;
   }
   if (field.type === 'switch') {
     return `<div class="field-row"><div><div class="field-label" style="margin:0">${esc(field.label)}</div>

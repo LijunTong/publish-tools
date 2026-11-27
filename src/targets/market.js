@@ -10,6 +10,7 @@ import {
 import { buildEntry, entryFileName, ENTRY_DIR } from '../vendor/market/entry.js';
 import { submitEntry, UPSTREAM } from '../vendor/market/submit.js';
 import { createGithub } from '../lib/github.js';
+import { detectAdmission } from '../lib/admission.js';
 import { tokenFor } from '../lib/credentials.js';
 import { withDefaults } from './shared.js';
 
@@ -51,6 +52,45 @@ function withCjkPeriod(text) {
   return /[。！？]$/.test(value) ? value : `${value}。`;
 }
 
+/** 维护者的措辞：条目里要写清楚「HTTP 路由没走宿主准入」 */
+const ADMISSION_EN = 'Its HTTP routes have no DSH access check, so a web page open in your browser could call them.';
+const ADMISSION_ZH = '它的 HTTP 路由没有 DSH 的访问检查，浏览器里打开的网页可以调用它们。';
+
+const ADMISSION_OPTIONS = [
+  { value: 'no', label: '没有走宿主准入（在描述里写明风险）' },
+  { value: 'yes', label: '已经走宿主准入（requestRejection / admit / fetch.register）' },
+];
+
+/** 扫代码猜一个默认答案，并给出一句能看懂的依据 */
+function admissionDefaults(ctx) {
+  const found = detectAdmission(ctx.dir);
+  const detected = found.hasGate ? 'yes' : 'no';
+  let why;
+  if (found.hasGate) why = '代码里已经用上宿主准入接口';
+  else if (found.hasRoutes) why = `代码里扫到 ${found.routeFiles.length} 个文件用 webServer.register 挂路由，没扫到请求准入的接口`;
+  else why = '没扫到 HTTP 路由，默认按「没有走宿主准入」处理';
+  return { value: detected, found, why };
+}
+
+/** 描述里要不要补那句披露（已经写过就不重复加） */
+function withDisclosure(text, sentence) {
+  const value = String(text || '').trim();
+  if (!value) return value;
+  if (value.includes(sentence.slice(0, 24))) return value;
+  // 中文之间不要空格，英文照常用一个空格隔开
+  const join = /[。！？]$/.test(value) && /^[\u4e00-\u9fff]/.test(sentence) ? '' : ' ';
+  return `${value}${join}${sentence}`;
+}
+
+/** 真正写进条目的两段描述 */
+export function entryTexts(options) {
+  const noGate = (options.admission || 'no') === 'no';
+  return {
+    en: noGate ? withDisclosure(options.en, ADMISSION_EN) : String(options.en || '').trim(),
+    zh: noGate ? withDisclosure(options.zh, ADMISSION_ZH) : String(options.zh || '').trim(),
+  };
+}
+
 function descriptionDefaults(pkg) {
   const raw = String(pkg?.description || '').trim();
   const hasCjk = /[\u4e00-\u9fff]/.test(raw);
@@ -72,6 +112,7 @@ function iconDefault(ctx) {
 
 export function marketFields(ctx) {
   const desc = descriptionDefaults(ctx.pkg);
+  const admit = admissionDefaults(ctx);
   const category = resolveCategory(undefined, ctx.pkg?.keywords) || 'tools';
   return [
     {
@@ -95,8 +136,16 @@ export function marketFields(ctx) {
       label: '中文描述',
       type: 'text',
       default: desc.zh,
-      optional: true,
-      hint: '可留空；填了要以句号结尾',
+      required: true,
+      hint: '必填，以句号结尾；留空维护者会替你翻，合并会更慢',
+    },
+    {
+      key: 'admission',
+      label: 'HTTP 路由有没有走宿主准入',
+      type: 'select',
+      default: admit.value,
+      options: ADMISSION_OPTIONS,
+      hint: admit.why,
     },
     {
       key: 'icon',
@@ -120,6 +169,22 @@ export async function marketInspect(ctx, rawOptions) {
 
   for (const issue of checkDescriptions({ en: options.en, zh: options.zh })) push('block', issue);
   if (options.en && !/[^\x00-\x7F]/.test(options.en)) push('ok', '英文描述格式正确');
+  if (!String(options.zh || '').trim()) {
+    push('block', '没有中文描述', '市场条目基本都带中文；留空维护者会替你翻一遍，合并会更慢');
+  }
+
+  const admit = admissionDefaults(ctx);
+  if ((options.admission || 'no') === 'no') {
+    push('ok', '条目末尾会写一句：HTTP 路由没有 DSH 的访问检查', '维护者这次就是手补的这句；写进条目免得合并时再被改');
+    if (admit.found.hasGate) {
+      push('warn', '代码里其实扫到了宿主准入接口', '确认一下：如果已经接了 requestRejection / admit / fetch.register，把选项改成「已经走宿主准入」');
+    }
+  } else {
+    push('ok', '已经走宿主准入，不加披露');
+    if (!admit.found.hasGate) {
+      push('warn', '代码里没扫到 requestRejection / connection.admit / fetch.register', '选项说走了准入但代码里没有，建议再确认一下');
+    }
+  }
 
   for (const issue of checkIcon(options.icon || undefined)) push('block', issue);
 
@@ -202,11 +267,12 @@ const target = {
         key: 'market/entry',
         title: '生成清单条目',
         async run(innerCtx, api) {
+          const texts = entryTexts(resolved);
           innerCtx.marketEntry = buildEntry({
             repo,
             category: resolved.category,
-            en: resolved.en,
-            zh: resolved.zh,
+            en: texts.en,
+            zh: texts.zh,
             icon: resolved.icon ? resolved.icon.trim() : undefined,
           });
           api.log(`${ENTRY_DIR}/${entryFileName(repo)}`);
