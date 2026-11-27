@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { branchPushArgs, tagPushArgs, pushFailure } from '../src/targets/github-release.js';
+import { branchPushArgs, tagPushArgs, pushFailure } from '../src/targets/push.js';
 import { runCommandLine } from '../src/lib/proc.js';
 
 // 推送卡住/失败时，必须给一句能看懂的话，而不是一直转圈
@@ -13,7 +13,7 @@ test('推送被中断：明确说是超时卡住了，并指向断点继续', ()
   const text = pushFailure({ killed: true, code: null, stderr: '' }, '推送分支');
   assert.match(text, /推送分支/);
   assert.match(text, /没推完|卡住/);
-  assert.match(text, /从断点继续/);
+  assert.match(text, /重试没成功的|从断点继续/);
 });
 
 test('推送失败：凭据问题和网络问题分开说', () => {

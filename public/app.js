@@ -21,6 +21,8 @@ const state = {
   langs: null,
   langDraft: null,
   rbPlan: null,
+  // 哪几张卡是展开的（默认折叠，只留一行结论）
+  expanded: new Set(),
 };
 
 const ICONS = {
@@ -341,7 +343,14 @@ function renderRecent() {
 function actionBarHtml() {
   const info = state.inspect;
   if (!info) return '';
-  const selectedTargets = info.targets.filter((t) => state.sel.targets.has(t.id));
+  const flowOrder = info.flow?.order || [];
+  const rankOf = (target) => {
+    const at = flowOrder.indexOf(target.id);
+    return at < 0 ? 999 : at;
+  };
+  const selectedTargets = info.targets
+    .filter((t) => !t.auto && state.sel.targets.has(t.id))
+    .sort((a, b) => rankOf(a) - rankOf(b));
   const bump = state.sel.bump;
   const project = info.project || {};
   const targetVersion =
@@ -471,7 +480,21 @@ function renderPanel() {
           : `发布会把 <code>${esc(info.bump?.file || '版本文件')}</code> 改成 <code style="color:#86efac">${esc(targetVersion)}</code> 并自动提交一次`
     }</div>`;
 
-  const cardsHtml = info.targets.map((card) => targetCard(card)).join('');
+  // 自动目标（推代码）不单独出卡片，只在上面留一行灰字说明
+  const flow = info.flow || {};
+  const cardOrder = flow.cardOrder || [];
+  const rankOfCard = (card) => {
+    const at = cardOrder.indexOf(card.id);
+    return at < 0 ? 999 : at;
+  };
+  const visibleCards = info.targets.filter((card) => !card.auto).sort((a, b) => rankOfCard(a) - rankOfCard(b));
+  const autoNames = (flow.autoTargets || [])
+    .map((item) => (typeof item === 'string' ? info.targets.find((t) => t.id === item)?.title : item.title))
+    .filter(Boolean);
+  const autoHint = autoNames.length
+    ? `<div class="auto-hint">${esc(autoNames.join('、'))}<span>会自动带上，先把提交推到 GitHub</span></div>`
+    : '';
+  const cardsHtml = `${autoHint}${visibleCards.map((card) => targetCard(card)).join('')}`;
 
   const actionHtml = actionBarHtml();
 
@@ -516,6 +539,23 @@ function targetCard(card) {
   const on = state.sel.targets.has(card.id);
   const unavailable = !card.detect?.ok;
   const icon = ICONS[card.id] || ICONS.npm;
+  const expanded = state.expanded.has(card.id);
+  // 折叠时一行就要说清「能不能发」：有阻塞就报阻塞，否则报检查结果
+  const blockedItem = (card.items || []).find((item) => item.level === 'block');
+  const warnItem = (card.items || []).find((item) => item.level === 'warn');
+  const summaryText = !card.detect?.ok
+    ? card.detect?.reason || '当前项目不适用'
+    : card.error
+      ? `检查出错：${card.error}`
+      : blockedItem
+        ? blockedItem.title
+        : card.fields?.length && on
+          ? warnItem
+            ? warnItem.title
+            : '按推荐的设置就行'
+          : warnItem
+            ? warnItem.title
+            : `${(card.items || []).length} 项检查通过`;
   // 「打包」卡额外给一个入口：这个项目自己的打包脚本（不改语言档案，只影响这个目录）
   const scriptBtn =
     card.id === 'build'
@@ -545,12 +585,13 @@ function targetCard(card) {
           checks ? `<div class="checks">${checks}</div>` : ''
         }`;
 
-  return `<article class="target${on ? ' on' : ''}${unavailable ? ' unavailable' : on ? '' : ' off'}" data-card-id="${esc(card.id)}">
-    <div class="target-head">
+  return `<article class="target${on ? ' on' : ''}${unavailable ? ' unavailable' : on ? '' : ' off'}${expanded ? '' : ' collapsed'}" data-card-id="${esc(card.id)}" draggable="true">
+    <div class="target-head" data-card-toggle="${esc(card.id)}">
+      <span class="card-drag" title="按住拖动，改发布顺序">⋮⋮</span>
       <div class="target-icon">${icon}</div>
       <div class="target-text">
         <div class="target-title">${esc(card.title)}</div>
-        <div class="target-blurb">${esc(card.blurb || '')}</div>
+        <div class="target-blurb">${esc(expanded ? card.blurb || '' : summaryText)}</div>
       </div>
       ${scriptBtn}
       <button class="card-recheck" data-card-recheck="${esc(card.id)}" title="重新检测这张卡">${ICONS.refresh}</button>
@@ -558,6 +599,7 @@ function targetCard(card) {
         <input type="checkbox" data-target="${esc(card.id)}" ${on ? 'checked' : ''} ${unavailable ? 'disabled' : ''}>
         <span></span>
       </label>
+      <span class="card-caret" aria-hidden="true">${expanded ? '▾' : '▸'}</span>
     </div>
     <div class="target-body">${body}</div>
   </article>`;
@@ -726,10 +768,13 @@ function renderRun(panel) {
     if (id === 'version') return '版本号';
     return id;
   };
+  // 顺序用这次运行真正执行的顺序（服务端算过依赖），没有就退回注册表顺序
+  const runOrder = Array.isArray(run.order) ? run.order : [];
   const order = [
     'version',
-    'build',
-    ...targets.map((item) => item.id).filter((id) => id !== 'build' && id !== 'version'),
+    ...(runOrder.length
+      ? runOrder
+      : ['build', ...targets.map((item) => item.id).filter((id) => id !== 'build')]),
   ];
   const groups = new Map();
   for (const step of run.steps || []) {
@@ -798,7 +843,7 @@ function renderRun(panel) {
       <div class="result-title">× 发布中断</div>
       <div class="result-sub">${esc(run.error || '有步骤失败，修好之后可以从断点继续。')}</div>
       <div class="link-row">
-        <button class="btn btn-primary btn-sm" data-act="resume">从断点继续</button>
+        <button class="btn btn-primary btn-sm" data-act="resume">重试没成功的</button>
         ${hasUndo(run) ? '<button class="btn btn-ghost btn-sm" data-act="rollback-all">回滚这次发布</button>' : ''}
         <button class="btn btn-ghost btn-sm" data-act="back">回到项目</button>
       </div>
@@ -1113,7 +1158,7 @@ async function recheck(onlyId) {
     state.inspect = info;
     const next = new Set();
     for (const card of info.targets) {
-      if (!card.detect.ok) continue;
+      if (!card.detect.ok || card.auto) continue;
       if (card.enabled && !state.sel.manualOff?.has(card.id)) next.add(card.id); // 变合格 → 自动选上
       else if (state.sel.targets.has(card.id) && !card.blocked) next.add(card.id); // 仍可发，保留勾选
     }
@@ -1192,6 +1237,24 @@ async function cancelRun() {
   try {
     await api(`/api/run/${state.runId}/cancel`, { method: 'POST' });
     toast('已请求取消');
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/** 卡片被拖动后：先按新顺序重画，再把偏好存起来（下次打开还这个顺序） */
+async function reorderCards(fromId, toId) {
+  const flow = state.inspect?.flow;
+  if (!flow) return;
+  const ids = (flow.cardOrder || []).filter((id) => id !== fromId);
+  const at = ids.indexOf(toId);
+  ids.splice(at < 0 ? ids.length : at, 0, fromId);
+  flow.cardOrder = ids;
+  flow.preferred = ids;
+  renderPanel();
+  try {
+    const res = await api('/api/settings', { method: 'POST', body: { flow: { order: ids } } });
+    if (res?.inspect) state.inspect = res.inspect;
   } catch (err) {
     toast(err.message, true);
   }
@@ -1816,9 +1879,26 @@ function bindEvents() {
     if (button) selectProject(button.dataset.recent);
   });
 
-  $('#lang-btn').addEventListener('click', () => openLanguagesModal().catch((err) => toast(err.message, true)));
+  $('#more-btn')?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const menu = $('#more-menu');
+    if (menu) menu.hidden = !menu.hidden;
+  });
+  document.addEventListener('click', (event) => {
+    const menu = $('#more-menu');
+    if (menu && !menu.hidden && !event.target.closest('.more-wrap')) menu.hidden = true;
+  });
+  $('#lang-btn').addEventListener('click', () => {
+    const menu = $('#more-menu');
+    if (menu) menu.hidden = true;
+    openLanguagesModal().catch((err) => toast(err.message, true));
+  });
   $('#root-btn').addEventListener('click', () => openProjectPicker());
-  $('#creds-btn').addEventListener('click', () => openCredsModal());
+  $('#creds-btn').addEventListener('click', () => {
+    const menu = $('#more-menu');
+    if (menu) menu.hidden = true;
+    openCredsModal();
+  });
   $('#add-root').addEventListener('click', () => openProjectPicker());
   $('#refresh-btn').addEventListener('click', async (event) => {
     const button = event.currentTarget;
@@ -1849,6 +1929,14 @@ function bindEvents() {
       recheck(); // 再让下面各卡按新版本重算检查项与预览
       return;
     }
+    const cardToggle = event.target.closest('[data-card-toggle]');
+    if (cardToggle && !event.target.closest('.switch') && !event.target.closest('button')) {
+      const id = cardToggle.dataset.cardToggle;
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      renderPanel();
+      return;
+    }
     if (event.target.closest('[data-card-script]')) {
       openScriptEditor().catch((err) => toast(err.message, true));
       return;
@@ -1877,6 +1965,45 @@ function bindEvents() {
     else if (act === 'resume') resumeRun();
     else if (act === 'back') backToProject();
     else if (act === 'reinspect' && state.selected) selectProject(state.selected);
+  });
+
+  // 拖动卡片改发布顺序：只动同层谁先，依赖（会先推代码）不用管
+  let dragId = '';
+  $('#panel').addEventListener('dragstart', (event) => {
+    const card = event.target.closest?.('.target[draggable]');
+    if (!card) return;
+    // 只有从把手上拖才生效，免得选文字就飞
+    dragId = card.dataset.cardId || '';
+    card.classList.add('dragging');
+    event.dataTransfer.effectAllowed = 'move';
+    try {
+      event.dataTransfer.setData('text/plain', dragId);
+    } catch (err) {
+      /* 某些浏览器不允许，忽略 */
+    }
+  });
+  $('#panel').addEventListener('dragover', (event) => {
+    if (!dragId) return;
+    const over = event.target.closest?.('.target[draggable]');
+    if (!over || over.dataset.cardId === dragId) return;
+    event.preventDefault();
+    over.classList.add('drop-target');
+  });
+  $('#panel').addEventListener('dragleave', (event) => {
+    event.target.closest?.('.target[draggable]')?.classList.remove('drop-target');
+  });
+  $('#panel').addEventListener('drop', (event) => {
+    if (!dragId) return;
+    const over = event.target.closest?.('.target[draggable]');
+    event.preventDefault();
+    document.querySelectorAll('.target.drop-target').forEach((el) => el.classList.remove('drop-target'));
+    if (!over || over.dataset.cardId === dragId) return;
+    reorderCards(dragId, over.dataset.cardId);
+  });
+  $('#panel').addEventListener('dragend', () => {
+    dragId = '';
+    document.querySelectorAll('.target.dragging').forEach((el) => el.classList.remove('dragging'));
+    document.querySelectorAll('.target.drop-target').forEach((el) => el.classList.remove('drop-target'));
   });
 
   $('#panel').addEventListener('change', (event) => {

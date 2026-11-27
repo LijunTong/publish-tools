@@ -249,6 +249,79 @@ const bar = await evaluate(
 );
 check('底部条只列勾选项', !/个平台|打包 \+/.test(bar?.strong || '') && !bar?.strong?.includes('打包'), `「${bar?.strong}」/「${bar?.sub}」，原勾选 ${bar?.beforeChecked?.join(',') || '无'} → 现勾选 ${bar?.checked?.join(',') || '无'}`);
 
+// 5b) 卡片默认折叠、能展开；自动目标（推代码）只留一行灰字，不占卡片
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(dir)}`)}; true`);
+await sleep(1800);
+const fold = await evaluate(
+  ws,
+  `(() => {
+    const cards = [...document.querySelectorAll('.target')];
+    const collapsedAtFirst = cards.filter((el) => el.classList.contains('collapsed')).length;
+    const hint = document.querySelector('.auto-hint')?.innerText?.trim() || '';
+    const hasPushCard = Boolean(document.querySelector('.target[data-card-id=push]'));
+    document.querySelector('.target.collapsed [data-card-toggle]')?.click();
+    const collapsedAfter = document.querySelectorAll('.target.collapsed').length;
+    const bar = document.querySelector('.action-summary strong')?.innerText?.trim() || '';
+    return { cards: cards.length, collapsedAtFirst, collapsedAfter, hint, hasPushCard, bar };
+  })()`,
+);
+check(
+  '卡片默认折叠成一行，点一下能展开',
+  fold?.cards >= 2 && fold.collapsedAtFirst === fold.cards && fold.collapsedAfter === fold.cards - 1,
+  `${fold?.cards} 张卡，初始折叠 ${fold?.collapsedAtFirst}，点开后 ${fold?.collapsedAfter}`,
+);
+check(
+  '自动目标不占卡片，只留一行「会先推代码」',
+  Boolean(fold?.hint.includes('推代码')) && fold?.hasPushCard === false && !/推代码/.test(fold?.bar || ''),
+  `提示「${fold?.hint}」｜有推代码卡片 ${fold?.hasPushCard}｜底部条「${fold?.bar}」`,
+);
+
+// 5c) 拖动顺序能存下来：换一个有三张可见卡的项目，把非打包卡换个序
+const orderDir = 'E:\\AIAgentWorkspace\\Project\\dsh-market-publish';
+const inspectOf = (target) =>
+  fetch(`${BASE}/api/inspect`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dir: target }) }).then((r) => r.json());
+const postJson = (url, data) => fetch(`${BASE}${url}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) }).then((res) => res.json());
+const orderBefore = await inspectOf(orderDir);
+const flipped = [...(orderBefore.flow?.cardOrder || [])].reverse().filter((id) => id !== 'build');
+await postJson('/api/settings', { flow: { order: flipped } });
+const orderAfter = await inspectOf(orderDir);
+await postJson('/api/settings', { flow: { order: [] } });
+const afterIds = orderAfter.flow?.cardOrder || [];
+check(
+  '拖过的顺序会被记住（下次重排卡片，打包永远第一）',
+  afterIds[0] === 'build' && afterIds.slice(1).join(',') === flipped.join(',') && (orderBefore.flow?.cardOrder || []).length === afterIds.length,
+  `${orderBefore.flow?.cardOrder?.join(' → ')} ⇒ ${afterIds.join(' → ')}`,
+);
+
+// 5d) 真拖一次：把最后一张卡拖到第一张非打包卡前面，页面顺序跟着变
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent('E:\\AIAgentWorkspace\\Project\\dsh-market-publish')}`)}; true`);
+await sleep(1800);
+const dragResult = await evaluate(
+  ws,
+  `(async () => {
+    const cards = [...document.querySelectorAll('.target[data-card-id]')].filter((el) => el.dataset.cardId !== 'build');
+    const before = [...document.querySelectorAll('.target[data-card-id]')].map((el) => el.dataset.cardId);
+    if (cards.length < 2) return { before, after: before };
+    const from = cards[cards.length - 1];
+    const to = cards[0];
+    const dt = new DataTransfer();
+    from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+    to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    from.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+    await new Promise((r) => setTimeout(r, 600));
+    const after = [...document.querySelectorAll('.target[data-card-id]')].map((el) => el.dataset.cardId);
+    return { before, after };
+  })()`,
+);
+const dragChanged = dragResult?.before?.join(',') !== dragResult?.after?.join(',') && dragResult?.after?.[0] === 'build';
+check(
+  '按住卡片拖动能改发布顺序',
+  dragChanged,
+  `${dragResult?.before?.join(' → ')} ⇒ ${dragResult?.after?.join(' → ')}`,
+);
+await postJson('/api/settings', { flow: { order: [] } });
+
 // 6) 关掉弹窗
 await evaluate(ws, `document.querySelector('#modal [data-close]')?.click(); true`);
 await sleep(300);

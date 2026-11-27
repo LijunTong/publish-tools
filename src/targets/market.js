@@ -244,6 +244,8 @@ const target = {
   title: '投稿到 DSH 插件市场',
   blurb: '在 awesome-dsh-plugin 清单里加一行，自动 fork + 开 PR。',
   requires: ['github'],
+  // 市场校验的是远端默认分支上的 package.json，所以得先把提交推上去
+  needs: [{ target: 'push', why: '市场读的是远端默认分支上的 dsh.bundle.patch，得先推代码' }],
 
   detect(ctx) {
     if (!ctx.pkg) return { ok: false, reason: '不是 Node 项目（没有 package.json），插件市场只收 Node 插件' };

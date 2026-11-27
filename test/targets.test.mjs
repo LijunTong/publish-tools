@@ -145,7 +145,7 @@ test('打包：认不出语言时给出去改档案的提示', async () => {
   }
 });
 
-test('GitHub Release：不再有打包字段，固定五步，产物只从 manifest 读', async () => {
+test('GitHub Release：只管建 Release，推代码与打包都不在它这里', async () => {
   const { getTarget } = await import('../src/targets/index.js');
   const release = getTarget('github-release');
   const dir = await makeProject({ name: 'plain-app', version: '1.2.0', description: 'Plain app.' });
@@ -157,16 +157,18 @@ test('GitHub Release：不再有打包字段，固定五步，产物只从 manif
     assert.match(detect.reason, /不是一个 git 仓库/);
 
     const fields = await release.fields(ctx);
-    assert.deepEqual(fields.map((field) => field.key), ['tagPrefix', 'notes', 'prerelease']);
+    assert.deepEqual(fields.map((field) => field.key), ['notes', 'prerelease']);
 
     const keys = (await release.steps(ctx, {})).map((step) => step.key);
-    assert.deepEqual(keys, [
-      'github-release/preflight',
-      'github-release/tag',
-      'github-release/pushBranch',
-      'github-release/pushTag',
-      'github-release/release',
-    ]);
+    assert.deepEqual(keys, ['github-release/preflight', 'github-release/release']);
+
+    // 依赖声明成数据：Release 需要先推代码，界面不出现这个开关
+    const { needsOf, orderTargets } = await import('../src/targets/index.js');
+    assert.deepEqual(needsOf('github-release').map((need) => need.target), ['push']);
+    assert.deepEqual(orderTargets(['build', 'github-release']), ['build', 'push', 'github-release']);
+    // 勾市场会自动带上推代码；只勾 npm 不牵连 push
+    assert.deepEqual(orderTargets(['market']), ['push', 'market']);
+    assert.deepEqual(orderTargets(['npm']), ['npm']);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

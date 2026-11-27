@@ -9,6 +9,7 @@ const DATA = await mkdtemp(path.join(tmpdir(), 'publish-tools-rb-'));
 process.env.PUBLISH_TOOLS_DATA = DATA;
 
 const { default: githubRelease } = await import('../src/targets/github-release.js');
+const { default: pushTarget } = await import('../src/targets/push.js');
 const { default: npmTarget } = await import('../src/targets/npm.js');
 const { default: marketTarget } = await import('../src/targets/market.js');
 const { default: buildTarget } = await import('../src/targets/build.js');
@@ -22,19 +23,28 @@ test.after(async () => {
   await rm(DATA, { recursive: true, force: true });
 });
 
-test('GitHub Release：能自动删 Release / 远端 tag / 本地 tag，分支推送只给命令', () => {
+test('GitHub Release：只自动删自己建的那个 Release', () => {
   const spec = githubRelease.rollback({
     ctx,
+    records: [{ kind: 'release', owner: 'LijunTong', repo: 'Something', id: 12, tag: 'v1.0.5', created: true }],
+  });
+  assert.equal(spec.canAuto, true);
+  assert.equal(spec.auto.length, 1);
+  assert.match(spec.auto[0].label, /Release v1\.0\.5/);
+  assert.equal(spec.manual.length, 0);
+});
+
+test('推代码：远端 tag / 本地 tag 自动删，分支推送只给命令', () => {
+  const spec = pushTarget.rollback({
+    ctx,
     records: [
-      { kind: 'release', owner: 'LijunTong', repo: 'Something', id: 12, tag: 'v1.0.5', created: true },
       { kind: 'remote-tag', tag: 'v1.0.5' },
       { kind: 'tag', tag: 'v1.0.5' },
       { kind: 'branch-push', branch: 'master', from: 'abcdef0123456789' },
     ],
   });
   assert.equal(spec.canAuto, true);
-  assert.equal(spec.auto.length, 3);
-  assert.match(spec.auto[0].label, /Release v1\.0\.5/);
+  assert.equal(spec.auto.length, 2);
   assert.equal(spec.manual.length, 1);
   assert.match(spec.manual[0], /git push origin abcdef0:master --force/);
 });

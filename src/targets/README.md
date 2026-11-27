@@ -12,6 +12,8 @@ export default {
   title: '发布到 PyPI',
   blurb: '一句话说明这个目标做什么',
   requires: ['pypi-token'],         // 依赖的凭据；缺失时卡片置灰
+  needs: [{ target: 'push', why: '…' }], // 必须先成功的平台（自动排序 + 运行期 gate）
+  auto: false,                      // true = 不给用户单独勾，只在被依赖时自动带上
 
   detect(ctx),                      // → { ok, reason?, partial? }
   fields(ctx),                      // → Field[]  （可以是 async）
@@ -35,9 +37,17 @@ export default {
 | `ctx.iconFile` | 自动找到的图标相对路径，没有则 `''` |
 | `ctx.env` | `{ node, platform }` |
 | `ctx.runId` | 本次运行 id；打包写 manifest、发布读 manifest 都靠它 |
+| `ctx.targetIds` | 用户这次真正勾选的平台 id（不含自动补上的「推代码」） |
 
 **`detect` 必须容忍 `ctx.git === null`**：列表页只为徽标做零 I/O 的探测。
 这种情况返回 `{ ok: true, partial: true }`。
+
+## `needs` 与 `auto`：依赖怎么自动发生
+
+- `needs: [{ target, why }]`：声明「我必须在这个目标成功之后才能跑」。执行器用 `orderTargets()` 做拓扑排序（打包永远第一），运行期用 `depGate()` 检查前置结果：前置失败/跳过 → 本目标所有步骤标 `skipped`，note 写「前置的「推代码」没成功」，**不会**去跑。
+- `auto: true`：这个目标不出现卡片、也不参与用户勾选，只在被别人的 `needs` 带进来时执行（今天只有 `src/targets/push.js`）。界面会给一行灰字「推代码 会自动带上」。
+- 顺序偏好：`settings.flow.order` 存用户拖卡片得到的顺序。它只改「同层谁先」，依赖是硬的；`build` 永远排第一，`auto` 目标由 DFS 放到它的第一个下游前面。
+- `withDeps(ids)` 返回 `{ ids, added }`（`added` = 只为满足依赖被带上的目标），`/api/inspect` 的 `flow` 字段就是这三件事：`order`（真正执行顺序）、`cardOrder`（界面卡片顺序）、`autoTargets`（哪几个是自动带上的）。
 
 ## Field
 
@@ -170,6 +180,15 @@ recipes: [{
 `resolveRecipe(profile, ctx, id)` 取单个、`resolveRecipeCommands` / `resolveRecipeArtifacts`
 做占位符展开、`conditionHolds(when, dir, pkg)` 判条件、`createZip` 打 zip。
 `src/targets/github-release.js` 是唯一的参考实现。
+
+## 「推代码」是独立阶段（push.js）
+
+以前推分支/推 tag 埋在 `github-release` 的步骤里，导致「只发 npm」也得建一个 Release。现在 `src/targets/push.js` 单独负责：
+
+- 步骤：`push/preflight`（算 tag 名、判断要不要推 tag）→ `push/tag`（本地打 tag）→ `push/branch`（`git push`）→ `push/tagRemote`（推 tag）。
+- `tagPrefix` 这个选项也搬到了 push 的 `state` 里；下游读 `ctx.tagName`（Release 目标靠它建 Release），没有就按 `v<version>` 兜底并报错要求先跑 push。
+- 回滚能力也跟着走：`remote-tag` → 删远端 tag + `git tag -d`；`branch-push` → 手动强推命令；`tag-moved` → 手动还原命令。
+- 推送有 5 分钟上限 + 30 秒心跳，网络卡住会明确失败并提示重试；凭据缺失/权限不足/网络太慢各有自己的文案。
 
 ## 新增一个平台的 6 步
 

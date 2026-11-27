@@ -15,7 +15,19 @@ const DEFAULTS = {
   recent: [],
   // 语言档案的改动：overrides 覆盖内置预设，custom 是自定义语言，disabled 是关掉的
   languages: { overrides: {}, custom: [], disabled: [] },
+  // 发布顺序的偏好（拖动卡片改的就是它）。依赖仍然是硬的：这里只是「同层谁先」。
+  flow: { order: [] },
 };
+
+export function normalizeFlow(input) {
+  const value = input && typeof input === 'object' ? input : {};
+  const order = Array.isArray(value.order)
+    ? value.order
+        .map((item) => (typeof item === 'string' ? item.trim() : ''))
+        .filter(Boolean)
+    : [];
+  return { order: [...new Set(order)] };
+}
 
 export function normalizeRoot(input) {
   if (typeof input !== 'string') return '';
@@ -96,6 +108,7 @@ function normalize(settings) {
   merged.projects = dedupeRoots(merged.projects);
   merged.projectScripts = normalizeProjectScripts(merged.projectScripts);
   merged.languages = normalizeLanguages(merged.languages);
+  merged.flow = normalizeFlow(merged.flow);
   if (!merged.roots.some((r) => rootKey(r) === rootKey(merged.activeRoot || ''))) {
     merged.activeRoot = merged.roots[0] || '';
   }
@@ -161,6 +174,9 @@ export async function applySettingsPatch(body = {}) {
   const languages =
     body.languages === undefined ? current.languages : normalizeLanguages(body.languages);
 
+  // 发布顺序偏好（拖动卡片改的就是它）
+  const flow = body.flow === undefined ? current.flow : normalizeFlow(body.flow);
+
   // 手动打开的项目列表
   let projects = current.projects;
   if (Array.isArray(body.projects)) projects = dedupeRoots(body.projects);
@@ -188,6 +204,7 @@ export async function applySettingsPatch(body = {}) {
     projectScripts: cleanedScripts,
     recent: Array.isArray(body.recent) ? body.recent : current.recent,
     languages,
+    flow,
   };
   return writeSettings(next);
 }

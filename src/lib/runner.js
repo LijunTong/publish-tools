@@ -10,8 +10,8 @@ import { bumpVersionString, writeVersion } from './languages.js';
 import { runProcess, runCommandLine, humanBytes, humanDuration } from './proc.js';
 import { tokenFor, clearCredentialCache } from './credentials.js';
 import { createGithub } from './github.js';
-import { getTarget, targets, withDefaults } from '../targets/index.js';
-import { pushRecent } from './settings.js';
+import { getTarget, needsOf, orderTargets, targets, withDefaults } from '../targets/index.js';
+import { pushRecent, readSettings } from './settings.js';
 import { undoBuckets, versionRollbackSpec } from './rollback.js';
 import { updateManifestSelection } from './build.js';
 
@@ -49,6 +49,8 @@ function serialize(run) {
     // 打包完等人挑产物：waiting 里有候选文件，choices 里存用户选了什么
     waiting: run.waiting || null,
     choices: run.choices || {},
+    // 这次实际执行的顺序（含自动补上的依赖），界面和回放都按它显示
+    order: run.order || [],
   };
 }
 
@@ -337,9 +339,27 @@ async function execute(run) {
   });
   run.dirty = true;
 
+  const gate = depGate(run, run.order && run.order.length ? run.order : targets.map((t) => t.id));
   for (const step of run.steps) {
     if (step.status === 'done' || step.status === 'skipped') continue;
     if (run.controller.signal.aborted) break;
+
+    // 前置目标没成功：这个目标整组跳过，而不是让它带着错误的假设继续跑
+    const blocked = gate.blockedBy(step.targetId);
+    if (blocked) {
+      const reason = `前置的「${blocked.title}」没成功`;
+      step.status = 'skipped';
+      step.note = reason;
+      step.startedAt = Date.now();
+      step.endedAt = Date.now();
+      pushLog(run, step, `跳过：${reason}`, 'warn');
+      gate.markSkipped(step.targetId);
+      run.dirty = true;
+      emit(run, { type: 'step', step });
+      refreshProgress(run);
+      scheduleSave(run);
+      continue;
+    }
 
     const planStep = plan.find((item) => item.key === step.key);
     step.status = 'running';
@@ -373,13 +393,29 @@ async function execute(run) {
       }
     }
     step.endedAt = Date.now();
+    gate.record(step);
     run.ctxState = snapshotCtxState(ctx);
     run.dirty = true;
     emit(run, { type: 'step', step });
     refreshProgress(run);
     scheduleSave(run);
 
-    if (step.status === 'failed' || step.status === 'cancelled') break;
+    if (step.status === 'cancelled') break;
+    if (step.status === 'failed') {
+      // 同一组后面几步没意义了，标成跳过；别的平台照跑（依赖它的由 gate 拦）
+      for (const rest of run.steps) {
+        if (rest === step || rest.targetId !== step.targetId) continue;
+        if (rest.status !== 'pending') continue;
+        rest.status = 'skipped';
+        rest.note = '同一组前面失败了';
+        rest.startedAt = rest.startedAt || Date.now();
+        rest.endedAt = Date.now();
+        emit(run, { type: 'step', step: rest });
+      }
+      run.dirty = true;
+      scheduleSave(run);
+      continue;
+    }
     // 有人要挑产物（打包刚写完清单）：先停下，别把没选过的文件直接传上去
     if (run.waiting) break;
   }
@@ -404,6 +440,63 @@ async function execute(run) {
   finalize(run);
 }
 
+/**
+ * 前置门：依赖不是「勾了就行」，得「真的成了」。
+ * - record：每一步结束后更新该目标的状态；
+ * - blockedBy：拿不到前置就整组跳过，而不是带着错误假设继续跑；
+ * - 续跑时用已有步骤推算状态，已完成的前置不会重跑。
+ */
+function depGate(run, ordered) {
+  const known = new Set(ordered);
+  const titleOf = (id) => getTarget(id)?.title || id;
+  const depsOf = (id) => needsOf(id).filter((need) => known.has(need.target));
+  const titleById = new Map(run.steps.map((step) => [step.targetId, step.targetTitle || step.targetId]));
+  const state = new Map();
+
+  const settle = (targetId) => {
+    const steps = run.steps.filter((step) => step.targetId === targetId);
+    if (!steps.length) {
+      state.set(targetId, 'done');
+      return;
+    }
+    if (steps.some((step) => step.status === 'failed' || step.status === 'cancelled')) {
+      state.set(targetId, 'failed');
+      return;
+    }
+    if (steps.every((step) => step.status === 'done' || step.status === 'skipped')) {
+      state.set(targetId, 'done');
+      return;
+    }
+  };
+
+  // 续跑：已完成的组先算出来
+  for (const id of ordered) settle(id);
+
+  return {
+    blockedBy(targetId) {
+      if (!targetId || !known.has(targetId)) return null;
+      for (const need of depsOf(targetId)) {
+        if (state.get(need.target) === 'done') continue;
+        const why = need.why ? `（${need.why}）` : '';
+        return { id: need.target, title: titleById.get(need.target) || titleOf(need.target), why };
+      }
+      return null;
+    },
+    markSkipped(targetId) {
+      if (targetId) state.set(targetId, 'skipped');
+    },
+    record(step) {
+      const targetId = step.targetId;
+      if (!targetId) return;
+      if (step.status === 'failed' || step.status === 'cancelled') {
+        state.set(targetId, 'failed');
+        return;
+      }
+      settle(targetId);
+    },
+  };
+}
+
 async function buildPlan(ctx, run) {
   const plan = [];
   const bumpLevel = bumpArgFor(run.bump);
@@ -415,8 +508,10 @@ async function buildPlan(ctx, run) {
       run: (innerCtx, api) => bumpVersion(innerCtx, run, api),
     });
   }
-  // 按注册表顺序执行：打包排在前面，发布平台读它写下的 manifest
-  const ordered = targets.map((t) => t.id).filter((id) => run.targetIds.includes(id));
+  // 执行顺序由依赖决定：打包在最前，市场和 Release 会自动带上「推代码」
+  const settings = await readSettings().catch(() => ({ flow: { order: [] } }));
+  const ordered = orderTargets(run.targetIds, settings.flow?.order || []);
+  run.order = ordered;
   for (const id of ordered) {
     const target = getTarget(id);
     if (!target) throw new Error(`未知的发布目标：${id}`);
@@ -699,6 +794,7 @@ export async function createRun(body = {}) {
     rollbacks: {},
     waiting: null,
     choices: {},
+    order: [],
     emitter: new EventEmitter(),
     controller: new AbortController(),
     dirty: true,
