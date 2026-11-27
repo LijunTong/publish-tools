@@ -792,10 +792,14 @@ function renderRun(panel) {
   const stateOf = (list) => {
     const all = list.map((item) => item.status);
     const doneCount = all.filter((item) => item === 'done').length;
+    const skippedCount = all.filter((item) => item === 'skipped').length;
     if (all.includes('failed')) return { cls: 'failed', text: '失败' };
     if (all.includes('running')) return { cls: 'running', text: '进行中' };
     if (all.includes('cancelled')) return { cls: 'cancelled', text: '已取消' };
-    if (all.every((item) => item === 'done' || item === 'skipped')) return { cls: 'done', text: '完成' };
+    if (all.every((item) => item === 'skipped')) return { cls: 'skipped', text: '已跳过' };
+    if (all.every((item) => item === 'done' || item === 'skipped')) {
+      return { cls: 'done', text: skippedCount ? `完成 · ${skippedCount} 步跳过` : '完成' };
+    }
     return { cls: 'pending', text: doneCount ? `已跑 ${doneCount}/${all.length} 步` : '等待' };
   };
   const groupsHtml = ordered
@@ -874,7 +878,7 @@ function renderRun(panel) {
       </div>
       ${cancelBtn}
     </div>
-    <div class="progress-line"><i style="width:${Number(run.percent) || 0}%"></i></div>
+    <div class="progress-line ${esc(run.status)}"><i style="width:${Number(run.percent) || 0}%"></i></div>
     <div class="section-label">步骤</div>
     <div class="run-groups">${groupsHtml}</div>
     ${ordered.some((group) => group.id === 'build') ? '' : pickHtml(run)}
@@ -1279,11 +1283,28 @@ function runIdFromHash() {
 }
 
 // 打开任意一次发布（页面刷新、历史记录、地址栏直达都走这里）
+// 旧档案里可能有「整组因前置失败被跳过、整体却记成完成」的记录：读出来时按实情显示
+function normalizeRunResult(run) {
+  if (!run || run.status !== 'done') return run;
+  // 老档案没有 skipKind，只能看备注：因前置/同组失败被跳过的都属这一类
+  const isDepSkip = (step) =>
+    step.status === 'skipped' &&
+    (step.skipKind === 'dep' || (!step.skipKind && /^(前置的|同一组前面失败了)/.test(step.note || '')));
+  const blocked = (run.steps || []).filter(isDepSkip);
+  if (!blocked.length) return run;
+  const first = blocked[0];
+  return {
+    ...run,
+    status: 'failed',
+    error: run.error || `「${first.targetTitle || first.targetId}」没跑：${first.note || '前置没成功'}`,
+  };
+}
+
 async function openRunById(id) {
   if (!id) return false;
   try {
     const res = await api(`/api/run/${id}`);
-    const run = res.run || res;
+    const run = normalizeRunResult(res.run || res);
     if (!run || !run.id) throw new Error('找不到这次发布');
     state.runId = run.id;
     state.run = run;

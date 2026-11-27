@@ -119,6 +119,39 @@ test('步骤失败：状态 failed、错误外露，续跑后能跑到 done', as
   }
 });
 
+test('因别人失败被跳过的步骤，续跑时会重新跑（不能永远停在那里）', async () => {
+  const dir = await makeProject();
+  const created = await runner.createRun({ dir, version: '0.0.1', bump: 'none', targets: ['fake'], options: {} });
+  try {
+    let failSecond = true;
+    fake.steps = () => [
+      { key: 'fake/one', title: '第一步', run: async () => {} },
+      {
+        key: 'fake/two',
+        title: '第二步',
+        run: async () => {
+          if (failSecond) throw new Error('故意失败');
+        },
+      },
+      { key: 'fake/three', title: '第三步', run: async () => {} },
+    ];
+    const first = await waitEnd(created.id);
+    assert.equal(first.status, 'failed');
+    const three = first.steps.find((step) => step.key === 'fake/three');
+    assert.equal(three.status, 'skipped');
+    assert.equal(three.skipKind, 'dep');
+
+    failSecond = false;
+    await runner.resumeRun(created.id);
+    const second = await waitEnd(created.id);
+    assert.equal(second.status, 'done', '修好后续跑要能真的做完');
+    const threeAfter = second.steps.find((step) => step.key === 'fake/three');
+    assert.equal(threeAfter.status, 'done', '被跳过的那步要重新跑，不能沿用上次的 skipped');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('未知目标与空目标直接报错', async () => {
   const dir = await makeProject();
   try {

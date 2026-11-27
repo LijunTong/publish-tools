@@ -320,7 +320,11 @@ async function execute(run) {
   }
 
   // 续跑时保留已完成步骤的结果
-  const completed = new Map(run.steps.filter((s) => s.status === 'done' || s.status === 'skipped').map((s) => [s.key, s]));
+  // 只保留做完的、以及自己判断「不用做」的步骤；
+  // 因为别人失败被跳过的步骤要重新排队，否则修好后续跑时它们永远不再执行。
+  const completed = new Map(
+    run.steps.filter((s) => s.status === 'done' || (s.status === 'skipped' && s.skipKind === 'cond')).map((s) => [s.key, s]),
+  );
   run.steps = plan.map((step) => {
     const prior = completed.get(step.key);
     return (
@@ -335,6 +339,8 @@ async function execute(run) {
         logs: [],
         error: '',
         progress: { percent: 0, text: '' },
+        // dep：因为前置/同一组失败才没跑；cond：它自己判断「不用做」。续跑时只有 dep 会重跑
+        skipKind: '',
       }
     );
   });
@@ -350,6 +356,7 @@ async function execute(run) {
     if (blocked) {
       const reason = `前置的「${blocked.title}」没成功`;
       step.status = 'skipped';
+      step.skipKind = 'dep';
       step.note = reason;
       step.startedAt = Date.now();
       step.endedAt = Date.now();
@@ -377,6 +384,7 @@ async function execute(run) {
       const result = planStep ? await planStep.run(ctx, api) : null;
       if (result && result.skipped) {
         step.status = 'skipped';
+        step.skipKind = 'cond';
         step.note = String(result.skipped);
         pushLog(run, step, `跳过：${result.skipped}`, 'warn');
       } else {
@@ -408,6 +416,7 @@ async function execute(run) {
         if (rest === step || rest.targetId !== step.targetId) continue;
         if (rest.status !== 'pending') continue;
         rest.status = 'skipped';
+        rest.skipKind = 'dep';
         rest.note = '同一组前面失败了';
         rest.startedAt = rest.startedAt || Date.now();
         rest.endedAt = Date.now();
@@ -428,12 +437,18 @@ async function execute(run) {
     return;
   }
 
+  const depSkipped = run.steps.filter((s) => s.status === 'skipped' && s.skipKind === 'dep');
   if (run.controller.signal.aborted) {
     run.status = run.steps.some((s) => s.status === 'failed') ? 'failed' : 'cancelled';
   } else if (run.steps.some((s) => s.status === 'failed')) {
     run.status = 'failed';
     const failed = run.steps.find((s) => s.status === 'failed');
     run.error = failed ? `${failed.title}：${failed.error}` : '有步骤失败';
+  } else if (depSkipped.length) {
+    // 全组都被前置挡住 = 这次发布其实没做完，不能报「发布完成」
+    run.status = 'failed';
+    const first = depSkipped[0];
+    run.error = `「${first.targetTitle || first.targetId}」没跑：${first.note || '前置没成功'}`;
   } else {
     run.status = 'done';
   }

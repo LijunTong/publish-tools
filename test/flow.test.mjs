@@ -66,6 +66,8 @@ test('推代码失败时，依赖它的 Release 整组标为跳过并写明原�
       `Release 组应全部跳过，实际：${releaseSteps.map((step) => `${step.key}:${step.status}`).join(',')}`,
     );
     assert.match(releaseSteps[0].note || '', /前置的/, '要写明是前置没成功');
+    assert.equal(releaseSteps[0].skipKind, 'dep', '因前置失败而跳过要标成 dep，续跑时才会重跑');
+    assert.match(snapshot.error || '', /remote|没跑/, '整个运行要写清楚卡在哪');
   } finally {
     delete process.env.PUBLISH_TOOLS_DATA;
     await rm(dir, { recursive: true, force: true });

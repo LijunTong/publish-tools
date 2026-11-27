@@ -344,7 +344,9 @@ check('弹窗能关', closed === true);
 
 // 7) 运行视图：步骤按平台分组，每组有标题和状态
 // 用一条固定造的运行档案，不依赖 /api/history 的顺序（否则历史里别的运行排第一会误报）
-const GRP_ID = 'uicheckgroup';
+// 每次跑用不同的 id：服务端会把运行缓存在内存里，同名会拿到上一次的旧数据
+const RUN_TAG = Date.now().toString(36);
+const GRP_ID = `uicheckgroup${RUN_TAG}`;
 const grpFile = path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${GRP_ID}.json`);
 await mkdir(path.dirname(grpFile), { recursive: true });
 const at = new Date().toISOString();
@@ -380,6 +382,8 @@ await writeFile(
       fakeStep('build/preflight', '准备好目录', 'build', '打包'),
       fakeStep('build/collect', '收产物', 'build', '打包'),
       fakeStep('github-release/release', '建 Release', 'github-release', '发布 GitHub Release'),
+      // 一步因前置失败被跳过：整组不该显示成「完成」
+      { ...fakeStep('push/tagRemote', '推 tag', 'push', '推代码'), status: 'skipped', skipKind: 'dep', note: '前置的「推代码」没成功' },
     ],
   }),
   'utf8',
@@ -400,8 +404,13 @@ const grouped = await evaluate(
   })()`,
 );
 check(
+  '整组都被跳过时，不该显示成「完成」',
+  (grouped?.states || []).some((t) => t.includes('跳过')),
+  `${(grouped?.states || []).join(' / ')}`,
+);
+check(
   '运行视图按平台分组',
-  grouped?.count === 2 &&
+  grouped?.count === 3 &&
     grouped.titles.includes('打包') &&
     grouped.titles.some((t) => t.includes('GitHub Release')) &&
     grouped.stepsInside.every((n) => n > 0),
@@ -410,7 +419,7 @@ check(
 await rm(grpFile, { force: true });
 
 // 8) 回滚：失败运行里，有副作用的组各自显示回滚区块，npm 只给手动命令
-const RB_ID = 'uicheckrollback';
+const RB_ID = `uicheckrollback${RUN_TAG}`;
 const runFile = path.join(process.env.PUBLISH_TOOLS_DATA || '.data', 'runs', `${RB_ID}.json`);
 await mkdir(path.dirname(runFile), { recursive: true });
 await writeFile(
