@@ -9,7 +9,6 @@ const state = {
   inspect: null,
   loadingInspect: false,
   sel: { bump: 'none', targets: new Set(), options: {} },
-  starting: false,
   // 用户亲手改过的字段（'目标::字段'），重算时不要把服务端的默认值盖回去
   dirty: {},
   view: 'project',
@@ -1269,10 +1268,11 @@ function confirmReviewAndStart() {
     }
   }
   closeModal();
-  startRun();
+  // 已经确认过了，别再弹一次（之前没带这个标记，会「确认完又弹回来」，看起来像按钮点不动）
+  startRun(true);
 }
 
-async function startRun() {
+async function startRun(skipReview = false) {
   const info = state.inspect;
   if (!info) return;
   const targets = [...state.sel.targets];
@@ -1280,12 +1280,11 @@ async function startRun() {
     toast('先勾选至少一个发布平台', true);
     return;
   }
-  // 有要提交的对外文字时，先让人确认一遍
-  if (reviewCards().length && !state.starting) {
+  // 有要提交的对外文字时，先让人确认一遍（确认按钮自己再调时会带 skipReview）
+  if (!skipReview && reviewCards().length) {
     openReviewModal();
     return;
   }
-  state.starting = true;
   const options = {};
   for (const id of targets) options[id] = { ...(state.sel.options[id] || {}) };
   try {
@@ -1309,8 +1308,6 @@ async function startRun() {
     connectRun(res.runId);
   } catch (err) {
     toast(err.message, true);
-  } finally {
-    state.starting = false;
   }
 }
 
@@ -1950,6 +1947,23 @@ async function tryLanguageDraft() {
 }
 
 /* ---------------------------------- 事件 ---------------------------------- */
+function runAct(act) {
+  if (act === 'rollback-all') rollbackTargets([]);
+  else if (act === 'pick-all') {
+    document.querySelectorAll('[data-pick]').forEach((box) => (box.checked = true));
+    syncPickCount();
+  } else if (act === 'pick-none') {
+    document.querySelectorAll('[data-pick]').forEach((box) => (box.checked = false));
+    syncPickCount();
+  } else if (act === 'pick-confirm') submitChoice();
+  else if (act === 'start') startRun();
+  else if (act === 'review-start') confirmReviewAndStart();
+  else if (act === 'cancel') cancelRun();
+  else if (act === 'resume') resumeRun();
+  else if (act === 'back') backToProject();
+  else if (act === 'reinspect' && state.selected) selectProject(state.selected);
+}
+
 function bindEvents() {
   buildRecentSlot();
   window.addEventListener('hashchange', () => {
@@ -2051,20 +2065,13 @@ function bindEvents() {
       return;
     }
     const act = event.target.closest('[data-act]')?.dataset.act;
-    if (act === 'rollback-all') rollbackTargets([]);
-    else if (act === 'pick-all') {
-      document.querySelectorAll('[data-pick]').forEach((box) => (box.checked = true));
-      syncPickCount();
-    } else if (act === 'pick-none') {
-      document.querySelectorAll('[data-pick]').forEach((box) => (box.checked = false));
-      syncPickCount();
-    } else if (act === 'pick-confirm') submitChoice();
-    else if (act === 'start') startRun();
-    else if (act === 'review-start') confirmReviewAndStart();
-    else if (act === 'cancel') cancelRun();
-    else if (act === 'resume') resumeRun();
-    else if (act === 'back') backToProject();
-    else if (act === 'reinspect' && state.selected) selectProject(state.selected);
+    if (act) runAct(act);
+  });
+
+  // 弹窗里的按钮（「确认，开始发布」等）不在 #panel 里，单独接一次，否则点了没反应
+  $('#modal').addEventListener('click', (event) => {
+    const act = event.target.closest('[data-act]')?.dataset.act;
+    if (act) runAct(act);
   });
 
   // 拖动卡片改发布顺序：只动同层谁先，依赖（会先推代码）不用管

@@ -588,6 +588,53 @@ check(
   `面板「${reviewPanel?.title}」｜块 ${(reviewPanel?.blocks || []).join(',')}｜字段 ${(reviewPanel?.keys || []).join(',')}｜首值 ${String(reviewPanel?.values?.[0] || '').slice(0, 20)}｜关闭 ${reviewPanel?.closedAgain}｜运行 ${beforeRuns} → ${afterRuns}`,
 );
 
+// 11b) 确认面板的「确认，开始发布」真能点（拦下 /api/run，别真发出去）
+const confirmRun = await evaluate(
+  ws,
+  `(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const realFetch = window.fetch;
+    window.__sentRun = null;
+    window.fetch = (url, init) => {
+      if (String(url).includes('/api/run') && init?.method === 'POST') {
+        const body = JSON.parse(init.body);
+        window.__sentRun = body;
+        const fake = { id: 'uicheckconfirm1', dir: body.dir, status: 'running', steps: [], targets: body.targets, targetIds: body.targets, percent: 0 };
+        return Promise.resolve(new Response(JSON.stringify({ runId: fake.id, run: fake }), { status: 200, headers: { 'content-type': 'application/json' } }));
+      }
+      return realFetch(url, init);
+    };
+    document.querySelector('[data-act=start]')?.click();
+    await sleep(500);
+    const modal = document.querySelector('#modal');
+    const field = modal.querySelector('[data-review-key=prTitle]');
+    const editKey = field ? 'prTitle' : 'title';
+    const edit = modal.querySelector('[data-review-key=' + editKey + ']');
+    const typed = '界面测试改过的标题';
+    if (edit) {
+      edit.value = typed;
+      edit.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    modal.querySelector('[data-act=review-start]')?.click();
+    await sleep(900);
+    const sent = window.__sentRun;
+    window.fetch = realFetch;
+    return {
+      modalHidden: document.querySelector('#modal').hidden,
+      typed,
+      carried: String(sent?.options?.market?.prTitle || sent?.options?.['github-release']?.title || ''),
+      hash: location.hash,
+    };
+  })()`,
+);
+check(
+  '确认面板的「确认，开始发布」能点到，改过的文字带进这次发布',
+  confirmRun?.modalHidden === true && confirmRun?.carried === confirmRun?.typed && /^#run\//.test(confirmRun?.hash || ''),
+  `弹窗关闭 ${confirmRun?.modalHidden}｜带过去「${confirmRun?.carried}」｜hash ${confirmRun?.hash}`,
+);
+await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent('E:\\AIAgentWorkspace\\Project\\git-branch-tool')}`)}; true`);
+await sleep(1800);
+
 // 11) 市场卡的 PR 标题 / 内容能改，重算也不会被冲掉
 const prDir = 'E:\\AIAgentWorkspace\\Project\\git-branch-tool';
 await evaluate(ws, `location.href = ${JSON.stringify(`${BASE}/?dir=${encodeURIComponent(prDir)}`)}; true`);
