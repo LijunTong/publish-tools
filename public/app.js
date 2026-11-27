@@ -2315,8 +2315,9 @@ async function refreshScriptPreview() {
 function shortPath(dir, file) {
   const rel = relTo(dir, file);
   if (!rel.includes('..') && !/^[A-Za-z]:/.test(rel) && !rel.startsWith('/')) return rel;
+  // 项目外的产物（比如平台自己的 .data/build/<运行 id>/）只显示文件名，全路径放 title 里
   const parts = String(file || '').replace(/\\/g, '/').split('/').filter(Boolean);
-  return parts.slice(-2).join('/');
+  return parts[parts.length - 1] || String(file || '');
 }
 
 function relTo(dir, file) {
