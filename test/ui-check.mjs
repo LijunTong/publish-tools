@@ -493,13 +493,14 @@ const pick = await evaluate(
       hasConfirm: Boolean(card?.querySelector('[data-act=pick-confirm]')),
       hasAll: Boolean(card?.querySelector('[data-act=pick-all]')),
       hasNone: Boolean(card?.querySelector('[data-act=pick-none]')),
+      inBuildGroup: Boolean(card?.closest('.run-group[data-group=build]')),
     };
   })()`,
 );
 check(
   '挑产物卡片：默认全选、能全选/全不选、有继续按钮',
-  pick?.hasCard && pick.title.includes('挑一下') && pick.boxes === 2 && pick.checked === 2 && /2 \/ 2/.test(pick.count) && pick.hasConfirm && pick.hasAll && pick.hasNone,
-  `${pick?.title}｜${pick?.boxes} 个勾选框，默认选 ${pick?.checked}｜${pick?.count}｜继续 ${pick?.hasConfirm}`,
+  pick?.hasCard && pick.inBuildGroup === true && pick.title.includes('挑一下') && pick.boxes === 2 && pick.checked === 2 && /2 \/ 2/.test(pick.count) && pick.hasConfirm && pick.hasAll && pick.hasNone,
+  `${pick?.title}｜${pick?.boxes} 个勾选框，默认选 ${pick?.checked}｜${pick?.count}｜继续 ${pick?.hasConfirm}｜在打包组里 ${pick?.inBuildGroup}`,
 );
 
 const afterNone = await evaluate(

@@ -817,6 +817,7 @@ function renderRun(panel) {
           <span class="run-group-state">${esc(st.text)}</span>
         </header>
         <div class="timeline">${stepsHtml}</div>
+        ${group.id === 'build' ? pickHtml(run) : ''}
         ${groupLinks ? `<div class="run-group-links">${groupLinks}</div>` : ''}
         ${rollbackHtml(run, group.id)}
       </section>`;
@@ -876,7 +877,7 @@ function renderRun(panel) {
     <div class="progress-line"><i style="width:${Number(run.percent) || 0}%"></i></div>
     <div class="section-label">步骤</div>
     <div class="run-groups">${groupsHtml}</div>
-    ${pickHtml(run)}
+    ${ordered.some((group) => group.id === 'build') ? '' : pickHtml(run)}
     ${result}
   </div>`;
 }
@@ -890,7 +891,7 @@ function pickHtml(run) {
   const items = files
     .map(
       (file) =>
-        `<label class="pick-item"><input type="checkbox" data-pick data-path="${esc(file)}" checked /><span class="pick-name">${esc(relTo(run.dir, file))}</span></label>`,
+        `<label class="pick-item" title="${esc(file)}"><input type="checkbox" data-pick data-path="${esc(file)}" checked /><span class="pick-name">${esc(shortPath(run.dir, file))}</span></label>`,
     )
     .join('');
   return `<div class="pick-card">
@@ -2308,6 +2309,14 @@ async function refreshScriptPreview() {
     return;
   }
   renderScriptPreview(res);
+}
+
+/** 挑产物时显示的短名：项目里的相对路径，项目外的只留末两段（鼠标悬停看全路径） */
+function shortPath(dir, file) {
+  const rel = relTo(dir, file);
+  if (!rel.includes('..') && !/^[A-Za-z]:/.test(rel) && !rel.startsWith('/')) return rel;
+  const parts = String(file || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts.slice(-2).join('/');
 }
 
 function relTo(dir, file) {
