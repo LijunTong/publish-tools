@@ -18,12 +18,33 @@ const GIT_PUSH_ENV = {
 
 const PUSH_TIMEOUT_MS = 300000;
 
-function tailOf(text, lines = 2) {
-  const parts = String(text || '')
+function linesOf(text) {
+  return String(text || '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
-  return parts.slice(-lines).join(' ');
+}
+
+/** stderr 的头两行 + 尾两行：只留尾巴会把 git 真正的那句 fatal 截掉 */
+function edgesOf(text, edge = 2) {
+  const parts = linesOf(text);
+  if (!parts.length) return '';
+  if (parts.length <= edge * 2) return parts.join(' ');
+  return `${parts.slice(0, edge).join(' ')} … ${parts.slice(-edge).join(' ')}`;
+}
+
+/**
+ * 推送参数（**不含** push 子命令，push 由 pushWithProgress 统一加）。
+ * 早先调用方把 'push' 也放进来了，拼出 `git push --progress push origin HEAD`，
+ * git 会把第二个 push 当远程名 → `fatal: 'push' does not appear to be a git repository`。
+ * 这两个函数是纯函数，单测直接盯着它们别再把 'push' 塞回来。
+ */
+export function branchPushArgs(git) {
+  return git?.upstream ? ['origin', 'HEAD'] : ['-u', 'origin', String(git?.branch || 'HEAD')];
+}
+
+export function tagPushArgs(state, ref) {
+  return state?.exists && !state?.isHead ? ['-f', 'origin', ref] : ['origin', ref];
 }
 
 async function pushWithProgress(api, args, label) {
@@ -44,15 +65,19 @@ async function pushWithProgress(api, args, label) {
 }
 
 export function pushFailure(res, label) {
-  const tail = tailOf(res.stderr || res.stdout || '');
+  const raw = res.stderr || res.stdout || '';
+  const text = edgesOf(raw);
   if (res.killed) return `${label}超时：${PUSH_TIMEOUT_MS / 60000} 分钟没推完，已经中断（网络看起来卡住了）。网络恢复后点「从断点继续」。`;
-  if (/could not read Username|Authentication failed|Permission denied|403/i.test(tail)) {
-    return `${label}失败：这台机器没有可用的 git 凭据（先在终端 gh auth login 或配好 credential manager）。${tail}`;
+  if (/does not appear to be a git repository|src refspec .* does not match|No such remote/i.test(raw)) {
+    return `${label}失败：发布台的 git 参数拼错了（这是工具自身的问题，不是你的仓库或凭据）：${text}`;
   }
-  if (/low speed|Operation timed out|Connection timed out|RPC failed|early EOF|unexpected disconnect/i.test(tail)) {
-    return `${label}失败：网络太慢或连接被断开。${tail}`;
+  if (/could not read Username|Authentication failed|Permission denied|403/i.test(raw)) {
+    return `${label}失败：这台机器没有可用的 git 凭据（先在终端 gh auth login 或配好 credential manager）。${text}`;
   }
-  return `${label}失败（退出码 ${res.code}）${tail ? `：${tail}` : ''}`;
+  if (/low speed|Operation timed out|Connection timed out|RPC failed|early EOF|unexpected disconnect/i.test(raw)) {
+    return `${label}失败：网络太慢或连接被断开。${text}`;
+  }
+  return `${label}失败（退出码 ${res.code}）${text ? `：${text}` : ''}`;
 }
 
 import path from 'node:path';
@@ -262,8 +287,7 @@ const target = {
         async run(innerCtx, api) {
           const git = innerCtx.git;
           const before = String(git.head || '');
-          const args = git.upstream ? ['push', 'origin', 'HEAD'] : ['push', '-u', 'origin', git.branch];
-          const res = await pushWithProgress(api, args, '推送分支');
+          const res = await pushWithProgress(api, branchPushArgs(git), '推送分支');
           if (res.code !== 0 || res.killed) throw new Error(pushFailure(res, '推送分支'));
           api.undo({ kind: 'branch-push', branch: git.branch, from: before });
         },
@@ -275,8 +299,7 @@ const target = {
           const tag = tagOf(versionOf(innerCtx));
           const state = await tagState(innerCtx.dir, tag);
           const ref = `refs/tags/${tag}`;
-          const args = state.exists && !state.isHead ? ['push', '-f', 'origin', ref] : ['push', 'origin', ref];
-          const res = await pushWithProgress(api, args, '推送 tag');
+          const res = await pushWithProgress(api, tagPushArgs(state, ref), '推送 tag');
           if (res.code !== 0 || res.killed) throw new Error(pushFailure(res, '推送 tag'));
           api.undo({ kind: 'remote-tag', tag });
         },

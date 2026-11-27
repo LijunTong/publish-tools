@@ -146,6 +146,7 @@ node test/ui-check.mjs
 | Release 上传 403 | token 缺 `repo` 权限：`gh auth refresh -s repo,workflow` |
 | 只想发源码、不打包 | 在「打包」卡上把它关掉即可：Release 会自动附带 zip / tar.gz |
 | 市场卡「远端检查没做成 / fetch failed」 | 访问 GitHub 失败，网络恢复后点「重新检测」 |
+| 推送失败，提示里出现 `does not appear to be a git repository` | 这是发布台自己的 git 参数拼错（不是凭据、也不是仓库不存在），已在 11-27 修掉；现在推送命令由 `branchPushArgs` / `tagPushArgs` 生成，并有单测盯着别再拼出两个 `push` |
 | 推送分支卡住不动 | 推送有 5 分钟上限，到点会中断并提示「网络看起来卡住了」；命令行本身也关掉了终端交互提示、慢于 1 KB/s 持续 60 秒会自己失败。网络恢复后点「从断点继续」接着推 |
 | 市场卡说「没有中文描述」 | 中文是条目必备：填一句（以句号结尾），或在 `?lang` 无关的语料里补；留空维护者会替你翻并追加，合并会慢一轮 |
 | 市场卡说「代码里没扫到 requestRejection / admit / fetch.register」 | 你的插件用 `webServer.register` 直接挂了路由、绕过了宿主准入：要么按提示在描述里写明风险（默认会写），要么先接入宿主准入再改成「已经走宿主准入」 |
