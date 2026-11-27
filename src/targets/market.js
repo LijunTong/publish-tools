@@ -91,12 +91,31 @@ export function entryTexts(options) {
   };
 }
 
+/** package.json 里可以写中文描述的几个位置（谁先有就用谁） */
+const ZH_KEYS = ['description-zh', 'description_zh', 'descriptionZh'];
+
+/** 项目自己声明的中文描述：先看顶层字段，再看 dsh.description.zh */
+function declaredZh(pkg) {
+  for (const key of ZH_KEYS) {
+    const value = pkg?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  const dshZh = pkg?.dsh?.description?.zh ?? pkg?.dsh?.zh;
+  if (typeof dshZh === 'string' && dshZh.trim()) return dshZh.trim();
+  return '';
+}
+
+/**
+ * 描述默认值：英文取 `description`，中文**优先**取 `description-zh`（项目自己写好的那句），
+ * 没声明时才退回到「description 本身就是中文」的情况。
+ */
 function descriptionDefaults(pkg) {
   const raw = String(pkg?.description || '').trim();
   const hasCjk = /[\u4e00-\u9fff]/.test(raw);
+  const zhDeclared = declaredZh(pkg);
   return {
     en: hasCjk ? '' : withPeriod(raw),
-    zh: hasCjk ? withCjkPeriod(raw) : '',
+    zh: zhDeclared ? withCjkPeriod(zhDeclared) : hasCjk ? withCjkPeriod(raw) : '',
   };
 }
 
@@ -137,7 +156,7 @@ export function marketFields(ctx) {
       type: 'text',
       default: desc.zh,
       required: true,
-      hint: '必填，以句号结尾；留空维护者会替你翻，合并会更慢',
+      hint: '默认取 package.json 的 description-zh；没写才用中文 description。必填，以句号结尾',
     },
     {
       key: 'admission',
@@ -169,8 +188,14 @@ export async function marketInspect(ctx, rawOptions) {
 
   for (const issue of checkDescriptions({ en: options.en, zh: options.zh })) push('block', issue);
   if (options.en && !/[^\x00-\x7F]/.test(options.en)) push('ok', '英文描述格式正确');
-  if (!String(options.zh || '').trim()) {
+  const zhText = String(options.zh || '').trim();
+  if (!zhText) {
     push('block', '没有中文描述', '市场条目基本都带中文；留空维护者会替你翻一遍，合并会更慢');
+  } else {
+    const declared = declaredZh(ctx.pkg);
+    if (declared && withCjkPeriod(declared) === withCjkPeriod(zhText)) {
+      push('ok', '中文描述取自 package.json 的 description-zh');
+    }
   }
 
   const admit = admissionDefaults(ctx);

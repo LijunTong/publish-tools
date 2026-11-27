@@ -104,3 +104,32 @@ test('条目文本：没走准入时两段描述各补一句，走准入就不�
   assert.equal(twice.en, noGate.en, '已经写过就别再加一遍');
   assert.equal(twice.zh, noGate.zh);
 });
+
+test('中文描述优先取 package.json 的 description-zh', async () => {
+  const dir = await makePlugin('');
+  const { buildContext } = await import('../src/lib/context.js');
+  try {
+    const pkgFile = path.join(dir, 'package.json');
+    const pkg = JSON.parse(await (await import('node:fs/promises')).readFile(pkgFile, 'utf8'));
+    pkg.description = 'A demo plugin.';
+    pkg['description-zh'] = '一个示例插件';
+    await writeFile(pkgFile, JSON.stringify(pkg, null, 2), 'utf8');
+
+    const ctx = await buildContext(dir);
+    const zh = marketFields(ctx).find((field) => field.key === 'zh');
+    assert.equal(zh.default, '一个示例插件。', '要读 description-zh，并补上句号');
+
+    const inspect = await marketInspect(ctx, { en: 'A demo plugin.', zh: zh.default });
+    assert.ok(
+      inspect.items.some((item) => /description-zh/.test(item.title)),
+      '检查项里要说明这句是从 description-zh 取的',
+    );
+    assert.equal(
+      inspect.items.filter((item) => /没有中文描述/.test(item.title)).length,
+      0,
+      '中文有了就不该再拦这一项',
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
