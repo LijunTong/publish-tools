@@ -39,12 +39,17 @@
 
 ## 启动
 
-双击 `start.cmd`（或在该目录执行 `npm start`）。它会自己找空闲端口并打开浏览器，默认 <http://127.0.0.1:5180>。
+双击 `start.cmd`（或在该目录执行 `npm start`）。默认 <http://127.0.0.1:5180>，会自动打开浏览器。
 
-- 换端口：`set PUBLISH_TOOLS_PORT=5300` 后启动。
-- 换数据目录：`set PUBLISH_TOOLS_DATA=D:\publish-data`。
-- 不想自动开浏览器：`set PUBLISH_TOOLS_NO_OPEN=1`。
-- 要求 Node 20+，零第三方依赖。
+- 已经在运行：再双击一次不会起第二份，直接把那个窗口带到前面（两个实例会各改各的配置，所以故意挡掉）。
+- 停止：双击 `stop.cmd`，或在那个窗口按 `Ctrl+C`。
+- 换端口：`start.cmd --port 5300`；端口被占时本来也会自动往后找一个空的。
+- 不想自动开浏览器：`start.cmd --no-open`。
+- 换数据目录：`set PUBLISH_TOOLS_DATA=D:\publish-data` 后启动。
+- 看全部参数：`start.cmd --help`。
+- 要求 Node 20+（`start.cmd` 会先检查版本，PATH 里没有时会去常见安装位置找），零第三方依赖。
+
+`start.cmd` 的几个细节：双击运行时出错会停住等你看（从终端里跑则直接返回退出码）；找到的 Node 版本低于 20 会直接说清楚版本号再退出；端口段全被占时会提示换 `--port`。
 
 ## 界面怎么用
 

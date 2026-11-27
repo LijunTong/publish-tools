@@ -58,6 +58,10 @@ async function handleApi(req, res, url) {
   const method = (req.method || 'GET').toUpperCase();
   const pathname = url.pathname;
 
+  // 轻量探活：启动脚本用它判断「是不是已经有一份在跑」，不走凭据检测，毫秒级返回
+  if (pathname === '/api/ping' && method === 'GET') {
+    return sendJson(res, 200, { app: 'publish-tools', pid: process.pid, at: new Date().toISOString() });
+  }
   if (pathname === '/api/state' && method === 'GET') {
     return sendJson(res, 200, await getState());
   }

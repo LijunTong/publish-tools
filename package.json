@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node bin/serve.mjs",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "stop": "node bin/stop.mjs"
   }
 }
