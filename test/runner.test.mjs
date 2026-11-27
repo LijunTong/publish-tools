@@ -54,7 +54,8 @@ async function waitEnd(id, timeoutMs = 20000) {
   const started = Date.now();
   for (;;) {
     const run = await runner.getRunSnapshot(id);
-    if (run && run.status !== 'running' && run.status !== 'pending') return run;
+    // settled 也要等：状态先变成 done，档案和历史可能还差一个写盘
+    if (run && run.settled && run.status !== 'running' && run.status !== 'pending') return run;
     if (Date.now() - started > timeoutMs) throw new Error('等待运行结束超时');
     await new Promise((resolve) => setTimeout(resolve, 60));
   }

@@ -55,7 +55,8 @@ function serialize(run) {
 }
 
 function publicView(run) {
-  return { ...serialize(run), cancelled: run.controller.signal.aborted };
+  // settled：档案、历史都已经写完了。前端不用管，测试靠它避免「刚 done 文件还没写完」的假失败
+  return { ...serialize(run), cancelled: run.controller.signal.aborted, settled: run.settled === true };
 }
 
 let saveTimer = null;
@@ -298,7 +299,7 @@ async function execute(run) {
     run.status = 'failed';
     run.error = `读取项目失败：${err?.message || String(err)}`;
     run.endedAt = new Date().toISOString();
-    finalize(run);
+    await finalize(run);
     return;
   }
   Object.assign(ctx, run.ctxState || {});
@@ -314,7 +315,7 @@ async function execute(run) {
     run.status = 'failed';
     run.error = err?.message || String(err);
     run.endedAt = new Date().toISOString();
-    finalize(run);
+    await finalize(run);
     return;
   }
 
@@ -423,7 +424,7 @@ async function execute(run) {
   if (run.waiting) {
     run.status = 'waiting';
     run.endedAt = new Date().toISOString();
-    finalize(run);
+    await finalize(run);
     return;
   }
 
@@ -437,7 +438,7 @@ async function execute(run) {
     run.status = 'done';
   }
   run.endedAt = new Date().toISOString();
-  finalize(run);
+  await finalize(run);
 }
 
 /**
@@ -727,18 +728,22 @@ export async function rollbackRun(runId, ids = []) {
   return publicView(run);
 }
 
-function finalize(run) {
+async function finalize(run) {
   run.live = false;
   run.dirty = true;
-  // 结束的这一刻立刻落盘，避免关掉页面就丢记录
-  saveRunNow(run);
+  // 先落盘再广播：看到 done 的时候档案（和清单）必须已经在磁盘上，
+  // 否则关页面/测试读文件会撞上「刚显示完成、文件还没写完」。
+  await saveRunNow(run).catch(() => {});
   emit(run, { type: 'snapshot', run: publicView(run) });
   emit(run, { type: 'done', status: run.status, error: run.error || '', links: run.links });
 
-  if (run.status === 'waiting') return;
+  if (run.status === 'waiting') {
+    run.settled = true;
+    return;
+  }
 
   const targetsDone = [...new Set(run.steps.filter((s) => s.status === 'done').map((s) => s.targetId).filter(Boolean))];
-  appendHistory({
+  const entry = {
     id: run.id,
     dir: run.dir,
     name: run.name,
@@ -749,17 +754,13 @@ function finalize(run) {
     endedAt: run.endedAt,
     links: run.links,
     error: run.error || '',
-  }).catch(() => {});
+  };
+  await appendHistory(entry).catch(() => {});
 
   if (run.status === 'done') {
-    pushRecent({
-      dir: run.dir,
-      name: run.name,
-      version: run.version,
-      targets: targetsDone,
-      status: 'done',
-    }).catch(() => {});
+    await pushRecent({ ...entry, status: 'done' }).catch(() => {});
   }
+  run.settled = true;
 }
 
 /* ---------------------------------- 对外 ---------------------------------- */
@@ -804,11 +805,11 @@ export async function createRun(body = {}) {
   clearCredentialCache();
   runs.set(run.id, run);
   scheduleSave(run);
-  execute(run).catch((err) => {
+  execute(run).catch(async (err) => {
     run.status = 'failed';
     run.error = err?.message || String(err);
     run.endedAt = new Date().toISOString();
-    finalize(run);
+    await finalize(run);
   });
   return publicView(run);
 }
@@ -871,10 +872,10 @@ export async function resumeRun(id) {
   run.status = 'pending';
   run.dirty = true;
   clearCredentialCache();
-  execute(run).catch((err) => {
+  execute(run).catch(async (err) => {
     run.status = 'failed';
     run.error = err?.message || String(err);
-    finalize(run);
+    await finalize(run);
   });
   return { ok: true, runId: run.id };
 }

@@ -301,7 +301,7 @@ function renderProjects() {
           <span class="project-meta">
             ${item.langShort ? `<span class="lang-pill" style="border-color:${esc(item.langColor || '#475569')}66;color:${esc(item.langColor || '#94a3b8')}">${esc(item.langShort)}</span>` : '<span class="lang-pill none">无档案</span>'}
             <span class="project-ver" title="${item.version ? `v${esc(item.version)}` : '没读到版本号'}">${item.version ? `v${esc(item.version)}` : 'v—'}</span>
-            ${item.private ? '<span>私有</span>' : ''}
+            ${item.private ? '<span title="package.json 里写了 private: true">私有</span>' : ''}
           </span>
         </span>
         <span class="badge-dots">
@@ -429,7 +429,7 @@ function renderPanel() {
               ? `<span class="meta-chip"><code>v${esc(project.version)}</code></span>`
               : '<span class="meta-chip warn">没有版本号</span>'
           }
-          ${project.private ? '<span class="meta-chip warn">private</span>' : ''}
+          ${project.private ? '<span class="meta-chip warn" title="package.json 里写了 private: true：npm 不能发布它，其他平台不受影响">私有 <code>package.json</code></span>' : ''}
           ${
             project.language
               ? `<span class="meta-chip lang" style="border-color:${esc(project.language.color)}66;color:${esc(project.language.color)}">${esc(project.language.title)}</span>`
